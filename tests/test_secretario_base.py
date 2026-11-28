@@ -34,10 +34,12 @@ class SecretarioSaudeDummy(
         self.infectados_est: dict[str, float] = {}
 
     def _atualizar_estado(self, observacao: ObservacaoSaude) -> None:
+        doses_anteriores = observacao.doses_aplicadas_anterior or {}
+        p_notif_obs = observacao.p_notif or {}
         for bairro, notif in observacao.notificados.items():
-            p = observacao.p_notif[bairro]
+            p = p_notif_obs[bairro]
             novos_est = notif / p
-            doses_ant = observacao.doses_aplicadas_anterior.get(bairro, 0.0)
+            doses_ant = doses_anteriores.get(bairro, 0.0)
             anterior = self.infectados_est.get(bairro, 0.0)
             self.infectados_est[bairro] = max(0.0, anterior + novos_est - doses_ant)
 

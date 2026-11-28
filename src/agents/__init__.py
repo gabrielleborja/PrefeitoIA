@@ -1,3 +1,4 @@
+from .alimentacao import SecretarioAlimentacao
 from .propostas import (
     ALGORITMOS_BUSCA_VALIDOS,
     CRITERIOS_PRIORIDADE_SAUDE_VALIDOS,
@@ -5,6 +6,7 @@ from .propostas import (
     AlocacaoAlimentacao,
     AlocacaoSaude,
     CriterioPrioridadeSaude,
+    EstimativaSaude,
     ExecucaoSaudeRegiao,
     ObservacaoAlimentacao,
     ObservacaoBase,
@@ -17,6 +19,7 @@ from .propostas import (
     ResultadoExecucaoBase,
     ResultadoExecucaoSaude,
 )
+from .saude import SecretarioSaude
 from .secretario_base import SecretarioBase
 
 __all__ = [
@@ -26,6 +29,7 @@ __all__ = [
     "AlocacaoAlimentacao",
     "AlocacaoSaude",
     "CriterioPrioridadeSaude",
+    "EstimativaSaude",
     "ExecucaoSaudeRegiao",
     "ObservacaoAlimentacao",
     "ObservacaoBase",
@@ -37,5 +41,7 @@ __all__ = [
     "ResultadoExecucaoAlimentacao",
     "ResultadoExecucaoBase",
     "ResultadoExecucaoSaude",
+    "SecretarioAlimentacao",
     "SecretarioBase",
+    "SecretarioSaude",
 ]

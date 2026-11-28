@@ -40,9 +40,28 @@ class ObservacaoSaude(ObservacaoBase):
     """Observação parcial do Secretário da Saúde (nunca contém infectados reais)."""
 
     notificados: dict[str, float]
-    p_notif: dict[str, float]
+    p_notif: dict[str, float] | None = None
     regioes_com_posto: frozenset[str] = field(default_factory=frozenset)
-    doses_aplicadas_anterior: dict[str, float] = field(default_factory=dict)
+    dist_posto: dict[str, float] | None = None
+    doses_aplicadas_anterior: dict[str, float] | None = None
+
+
+# ---------------------------------------------------------------------------
+# Estimativas internas (Saúde) — Passo 2 do turno
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class EstimativaSaude:
+    """Snapshot das estimativas internas da Saúde após o Passo 2."""
+
+    turno: int
+    p_notif: dict[str, float]
+    novos_est: dict[str, float]
+    infectados_est: dict[str, float]
+    suscetiveis_est: dict[str, float]
+    imunes_est: dict[str, float]
+    infectados_est_reg: dict[str, float]
 
 
 # ---------------------------------------------------------------------------
@@ -113,6 +132,7 @@ class PropostaSaudeRegiao:
     med_previsto: float
     transp_previsto: float
     dist_rota: float
+    dist_rota_posto: float = 0.0
     transp_min: float = 0.0
     bairros_alvo: tuple[str, ...] = ()
 
@@ -131,6 +151,10 @@ class PropostaSaudeRegiao:
             )
         if self.dist_rota < -_TOLERANCIA_FINANCEIRA:
             raise ValueError(f"dist_rota negativa em {self.regiao}: {self.dist_rota}")
+        if self.dist_rota_posto < -_TOLERANCIA_FINANCEIRA:
+            raise ValueError(
+                f"dist_rota_posto negativa em {self.regiao}: {self.dist_rota_posto}"
+            )
         if self.transp_min < -_TOLERANCIA_FINANCEIRA:
             raise ValueError(f"transp_min negativo em {self.regiao}: {self.transp_min}")
 
@@ -146,6 +170,10 @@ class PropostaSaude(PropostaBase):
 
     por_regiao: dict[str, PropostaSaudeRegiao]
     infectados_est: dict[str, float] = field(default_factory=dict)
+    novos_est: dict[str, float] = field(default_factory=dict)
+    suscetiveis_est: dict[str, float] = field(default_factory=dict)
+    imunes_est: dict[str, float] = field(default_factory=dict)
+    p_notif: dict[str, float] = field(default_factory=dict)
 
     @property
     def pedido(self) -> dict[str, float]:
@@ -168,6 +196,16 @@ class PropostaSaude(PropostaBase):
         return {r: p.dist_rota for r, p in self.por_regiao.items()}
 
     @property
+    def dist_rota_posto(self) -> dict[str, float]:
+        """Mapa dist_rota_posto_r por região (para payback do posto)."""
+        return {r: p.dist_rota_posto for r, p in self.por_regiao.items()}
+
+    @property
+    def transp_min(self) -> dict[str, float]:
+        """Mapa T_min por região."""
+        return {r: p.transp_min for r, p in self.por_regiao.items()}
+
+    @property
     def infectados_est_reg(self) -> dict[str, float]:
         """Mapa de infectados estimados (I_hat_r) por região."""
         return {r: p.infectados_est_reg for r, p in self.por_regiao.items()}
@@ -179,6 +217,10 @@ class PropostaSaude(PropostaBase):
     @property
     def custo_total(self) -> float:
         return sum(p.pedido for p in self.por_regiao.values())
+
+    @property
+    def pedido_total(self) -> float:
+        return self.custo_total
 
 
 # ---------------------------------------------------------------------------
