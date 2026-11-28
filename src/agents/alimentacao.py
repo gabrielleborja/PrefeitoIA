@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
-
+from src.algorithms.rotas import rota_vizinho_mais_proximo
 from src.environment.cidade import Cidade, ID_PREFEITURA
 
 from .propostas import (
@@ -21,28 +21,6 @@ CalculadorRota = Callable[[Cidade, str, list[str], AlgoritmoBusca], Any]
 
 _EPS_ENTREGA = 1e-6
 _TOL = 1e-9
-
-
-def _importar_calculador_rota_padrao() -> CalculadorRota:
-    """
-    Importa `rota_vizinho_mais_proximo` do módulo de busca do projeto.
-    Ajuste apenas o caminho/assinatura abaixo caso o módulo `src/search`
-    use nomes diferentes.
-    """
-    from src.search.rotas import rota_vizinho_mais_proximo
-
-    def _wrapper(
-        cidade: Cidade,
-        origem: str,
-        destinos: list[str],
-        algoritmo: AlgoritmoBusca,
-    ) -> Any:
-        return rota_vizinho_mais_proximo(
-            cidade, origem, destinos, algoritmo=algoritmo
-        )
-
-    return _wrapper
-
 
 def _extrair_distancia_rota(rota: Any) -> float:
     """Extrai a distância total independentemente do formato retornado pela busca."""
@@ -139,7 +117,23 @@ class SecretarioAlimentacao(
 
     def _obter_calculador_rota(self) -> CalculadorRota:
         if self._calculador_rota is None:
-            self._calculador_rota = _importar_calculador_rota_padrao()
+            custo_km = self._param("custo_km")
+
+            def _calculador_nativo(
+                cidade: Cidade,
+                origem: str,
+                destinos: list[str],
+                algoritmo: AlgoritmoBusca,
+            ) -> Any:
+                return rota_vizinho_mais_proximo(
+                    cidade.grafo,
+                    origem,
+                    destinos,
+                    custo_km=custo_km,
+                    algoritmo=algoritmo,
+                )
+
+            self._calculador_rota = _calculador_nativo
         return self._calculador_rota
 
     # ------------------------------------------------------------------
