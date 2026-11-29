@@ -65,3 +65,23 @@ def montar_cidade(grafo: nx.Graph) -> Cidade:
 
     return Cidade(ids, regioes, regiao, pop, A, D, mediana, grafo)
 
+
+def grafo_de_json(caminho: str) -> nx.Graph:
+    """Leitor provisório do JSON da cidade, até a P4 entregar o carregar_cidade.
+
+    Cada nó guarda região, população e posição; o peso de cada aresta é a
+    distância euclidiana entre as posições dos dois nós.
+    """
+    with open(caminho, encoding="utf-8") as arquivo:
+        dados = json.load(arquivo)
+
+    grafo = nx.Graph()
+    for no in dados["nos"]:
+        grafo.add_node(no["id"], regiao=no["regiao"], pop=no["pop"], pos=tuple(no["pos"]))
+
+    for aresta in dados["arestas"]:
+        u, v = aresta["de"], aresta["para"]
+        distancia = math.dist(grafo.nodes[u]["pos"], grafo.nodes[v]["pos"])
+        grafo.add_edge(u, v, weight=distancia)
+
+    return grafo
