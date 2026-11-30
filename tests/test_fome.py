@@ -1,155 +1,124 @@
-import networkx as nx
 import numpy as np
 import pytest
 
-from src.environment.cidade import montar_cidade
 from src.environment.fome import (
     aplicar_entregas,
-    dinamica_fome,
     fome_media,
+    passo_fome,
     seguranca_vigente,
 )
-from src.environment.params import Params
 from src.environment.state import CityState
+from tests.helpers import cidade_teste_real, params_reais
 
 
-def _params_teste(**overrides) -> Params:
-    base = dict(
-        beta0=0.2,
-        acoplamento_fome=1.0,
-        contagio_vizinhos=0.1,
-        duracao_imunidade=5,
-        p_notif_min=0.3,
-        p_notif_max=0.9,
-        decaimento_notif=0.01,
-        cresc_fome=0.15,
-        pessoas_por_cesta=3.0,
-        fome_retorno=0.05,
-        duracao_seguranca=3,
-        duracao_seguranca_dep=6,
-        saldo_inicial=50000.0,
-        arrecadacao_base=40000.0,
-        peso_fome=0.5,
-        peso_saude=0.5,
-        preco_cesta=1.0,
-        preco_med=2.0,
-        custo_km=5.0,
-        base_obra=20000.0,
-        obra_por_hab=0.5,
-        base_manut=500.0,
-        manut_por_hab=0.02,
-        fome_max=0.4,
-        infectados_max=10000.0,
-        turnos_max=52,
-        bairros_infectados_iniciais=1,
-        infectados_iniciais_max=0.1,
-        fome_inicial_max=0.3,
-    )
-    base.update(overrides)
-    return Params(**base)
-
-
-def _cidade_e_estado():
-    g = nx.Graph()
-    g.add_node("P", regiao=None, pop=0)
-    g.add_node("A1", regiao="azul", pop=1000)
-    g.add_node("V1", regiao="verde", pop=3000)
-    g.add_edge("P", "A1", weight=10.0)
-    g.add_edge("P", "V1", weight=20.0)
-
-    cidade = montar_cidade(g)
-    params = _params_teste()
-    state = CityState(
+def _cidade_e_estado(**substituicoes):
+    cidade = cidade_teste_real()
+    params = params_reais(**substituicoes)
+    # data/cidade_teste.json: ids=['N1', 'N2', 'S1'], regioes=['norte', 'sul'],
+    # pop=[5000, 3000, 8000]
+    estado = CityState(
         S=cidade.pop.copy(),
         I=np.zeros(cidade.n),
         imunes=np.zeros((cidade.n, params.duracao_imunidade)),
-        fome=np.array([0.5, 0.5]),
-        seguranca=np.array([1, 1], dtype=int),
+        fome=np.array([0.5, 0.5, 0.5]),
+        seguranca=np.array([1, 1, 1], dtype=int),
         notificados=np.zeros(cidade.n),
-        deposito=np.array([False, True], dtype=bool),  # azul=False, verde=True
+        deposito=np.array([False, True], dtype=bool),  # norte=False, sul=True
         posto=np.zeros(len(cidade.regioes), dtype=bool),
         saldo=params.saldo_inicial,
         turno=0,
         params=params,
     )
-    return cidade, state
+    return cidade, estado
 
 
 def test_seguranca_vigente_respeita_deposito():
-    cidade, state = _cidade_e_estado()
-    seg = seguranca_vigente(state, cidade)
-    assert np.array_equal(seg, np.array([3, 6]))
+    cidade, estado = _cidade_e_estado()
+    seg = seguranca_vigente(estado, cidade)
+    # N1, N2 (norte, sem depósito) -> 3; S1 (sul, com depósito) -> 6
+    assert np.array_equal(seg, np.array([3, 3, 6]))
 
 
-def test_aplicar_entregas_reduz_fome_e_renova_seguranca():
-    cidade, state = _cidade_e_estado()
-    # A1 (pop 1000): 100 cestas * 3 / 1000 = 0.3 de redução -> fome 0.2, seg 3
-    # V1 (pop 3000): 600 cestas * 3 / 3000 = 0.6 de redução -> fome 0.0 (clamp), seg 6
-    renovou = aplicar_entregas(state, cidade, np.array([100.0, 600.0]))
+def test_aplicar_entregas_cobertura_parcial_total_e_desperdicio():
+    cidade, estado = _cidade_e_estado(pessoas_por_cesta=2.0)
+    # Necessárias (N/k): N1=2500, N2=1500, S1=4000
+    # Entregas: N1=1250 (50% cobertura), N2=1500 (100%), S1=4500 (100% + 500 de sobra)
+    desperdicio = aplicar_entregas(estado, cidade, np.array([1250.0, 1500.0, 4500.0]))
 
-    assert np.array_equal(renovou, np.array([True, True]))
-    assert np.allclose(state.fome, np.array([0.2, 0.0]))
-    assert np.array_equal(state.seguranca, np.array([3, 6]))
-
-
-def test_zero_cestas_nao_renova_mesmo_com_q_zero():
-    cidade, state = _cidade_e_estado()
-    renovou = aplicar_entregas(state, cidade, np.array([0.0, 10.0]))
-
-    assert np.array_equal(renovou, np.array([False, True]))
-    assert state.seguranca[0] == 1
-    assert state.seguranca[1] == 6
+    assert np.allclose(desperdicio, np.array([0.0, 0.0, 500.0]))
+    # Fome cai na proporção da cobertura: N1 cai 50% (0.5 -> 0.25); N2 e S1 zeram
+    assert np.allclose(estado.fome, np.array([0.25, 0.0, 0.0]))
+    # Segurança só renova com cobertura total: N1 mantém 1, N2 vai a 3, S1 vai a 6
+    assert np.array_equal(estado.seguranca, np.array([1, 3, 6]))
 
 
-def test_dinamica_fome_retorno_e_crescimento_logistico():
-    cidade, state = _cidade_e_estado()
-    state.fome = np.array([0.0, 0.2])
-    state.seguranca = np.array([1, 2], dtype=int)
+def test_zero_cestas_nao_altera_fome_nem_renova_seguranca():
+    cidade, estado = _cidade_e_estado(pessoas_por_cesta=2.0)
+    desperdicio = aplicar_entregas(estado, cidade, np.array([0.0, 0.0, 4000.0]))
 
-    dinamica_fome(state, renovou=np.array([False, False]))
+    assert np.allclose(desperdicio, np.array([0.0, 0.0, 0.0]))
+    assert np.allclose(estado.fome, np.array([0.5, 0.5, 0.0]))
+    assert np.array_equal(estado.seguranca, np.array([1, 1, 6]))
 
-    # A1: seg 1->0, fome 0.0 -> retorna 0.05 -> 0.05 + 0.15 * 0.05 * 0.95 = 0.057125
-    assert state.seguranca[0] == 0
-    assert np.isclose(state.fome[0], 0.057125)
 
-    # V1: seg 2->1 (ainda seguro), fome não muda
-    assert state.seguranca[1] == 1
-    assert np.isclose(state.fome[1], 0.2)
+def test_passo_fome_checa_seguranca_antes_de_decrementar():
+    cidade, estado = _cidade_e_estado()
+    estado.fome = np.array([0.0, 0.2, 0.2])
+    estado.seguranca = np.array([0, 1, 2], dtype=int)
+
+    passo_fome(estado, cidade)
+
+    # N1: seg==0 -> fome retorna para 0.05 e cresce: 0.05 + 0.15*0.05*0.95 = 0.057125
+    assert estado.seguranca[0] == 0
+    assert np.isclose(estado.fome[0], 0.057125)
+
+    # N2 e S1: seg > 0 no início do passo -> fome não cresce; seg cai 1->0 e 2->1
+    assert estado.seguranca[1] == 0
+    assert np.isclose(estado.fome[1], 0.2)
+    assert estado.seguranca[2] == 1
+    assert np.isclose(estado.fome[2], 0.2)
 
 
 def test_ciclo_completo_de_duracao_seguranca():
-    cidade, state = _cidade_e_estado()
-    state.fome = np.array([0.2, 0.2])
-    state.seguranca = np.array([0, 0], dtype=int)
+    cidade, estado = _cidade_e_estado(pessoas_por_cesta=2.0, duracao_seguranca=3)
+    estado.fome = np.array([0.2, 0.2, 0.2])
+    estado.seguranca = np.array([0, 0, 0], dtype=int)
 
-    # Turno 1: entrega em A1 (T_seg = 3)
-    renovou = aplicar_entregas(state, cidade, np.array([1.0, 0.0]))
-    fome_apos_entrega = state.fome[0]
-    dinamica_fome(state, renovou=renovou)
-    assert state.seguranca[0] == 3
-    assert np.isclose(state.fome[0], fome_apos_entrega)
+    # Turno 1: entrega com cobertura total em N1 (2500 cestas) -> T_seg = 3
+    desperdicio = aplicar_entregas(estado, cidade, np.array([2500.0, 0.0, 0.0]))
+    assert np.allclose(desperdicio, 0.0)
+    assert estado.fome[0] == pytest.approx(0.0)
+    assert estado.seguranca[0] == 3
 
-    # Turno 2 e 3: sem entrega, segurança cai 3->2->1 e fome não cresce
-    for esperado in (2, 1):
-        dinamica_fome(state, renovou=np.array([False, False]))
-        assert state.seguranca[0] == esperado
-        assert np.isclose(state.fome[0], fome_apos_entrega)
+    passo_fome(estado, cidade)
+    # Após turno 1: fome protegida (0.0), segurança cai 3 -> 2
+    assert estado.fome[0] == pytest.approx(0.0)
+    assert estado.seguranca[0] == 2
 
-    # Turno 4: sem entrega, segurança zera e fome cresce
-    dinamica_fome(state, renovou=np.array([False, False]))
-    assert state.seguranca[0] == 0
-    assert state.fome[0] > fome_apos_entrega
+    # Turnos 2 e 3 sem entrega: fome continua protegida (0.0), segurança cai 2->1->0
+    for esperado in (1, 0):
+        passo_fome(estado, cidade)
+        assert estado.fome[0] == pytest.approx(0.0)
+        assert estado.seguranca[0] == esperado
+
+    # Turno 4 sem entrega: segurança == 0 no início do passo -> fome reaparece e cresce
+    passo_fome(estado, cidade)
+    assert estado.seguranca[0] == 0
+    assert estado.fome[0] > 0.0
 
 
 def test_fome_media_ponderada():
-    cidade, state = _cidade_e_estado()
-    state.fome = np.array([0.8, 0.2])  # pops 1000 e 3000 -> (800 + 600) / 4000 = 0.35
-    assert np.isclose(fome_media(state, cidade), 0.35)
+    cidade, estado = _cidade_e_estado()
+    # pops: 5000, 3000, 8000 (total 16000)
+    estado.fome = np.array([0.8, 0.4, 0.2])
+    esperado = (5000 * 0.8 + 3000 * 0.4 + 8000 * 0.2) / 16000
+    assert np.isclose(fome_media(estado, cidade), esperado)
+    assert np.isclose(fome_media(estado.fome, cidade), esperado)
 
 
 def test_cestas_invalidas_levantam_erro():
-    cidade, state = _cidade_e_estado()
+    cidade, estado = _cidade_e_estado()
     with pytest.raises(ValueError):
-        aplicar_entregas(state, cidade, np.array([-1.0, 0.0]))
+        aplicar_entregas(estado, cidade, np.array([-1.0, 0.0, 0.0]))
     with pytest.raises(ValueError):
-        aplicar_entregas(state, cidade, np.array([1.0]))
+        aplicar_entregas(estado, cidade, np.array([1.0]))

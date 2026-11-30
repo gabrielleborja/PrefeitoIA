@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+import numpy as np
+
 AlgoritmoBusca = Literal["bfs", "ucs", "astar"]
 CriterioPrioridadeSaude = Literal["mais_proximos", "mais_infectados"]
 
@@ -12,6 +14,10 @@ CRITERIOS_PRIORIDADE_SAUDE_VALIDOS: frozenset[str] = frozenset(
 )
 
 _TOLERANCIA_FINANCEIRA = 1e-9
+
+
+def _array_vazio() -> np.ndarray:
+    return np.zeros(0, dtype=float)
 
 
 # ---------------------------------------------------------------------------
@@ -28,22 +34,21 @@ class ObservacaoBase:
 
 @dataclass(frozen=True)
 class ObservacaoAlimentacao(ObservacaoBase):
-    """Observação parcial do Secretário da Alimentação (totalmente observável)."""
+    """Observação do Secretário da Alimentação (arrays na ordem de cidade.ids / cidade.regioes)."""
 
-    fome: dict[str, float]
-    seguranca: dict[str, int]
-    regioes_com_deposito: frozenset[str] = field(default_factory=frozenset)
+    fome: np.ndarray
+    seguranca: np.ndarray
+    deposito: np.ndarray
 
 
 @dataclass(frozen=True)
 class ObservacaoSaude(ObservacaoBase):
     """Observação parcial do Secretário da Saúde (nunca contém infectados reais)."""
 
-    notificados: dict[str, float]
-    p_notif: dict[str, float] | None = None
-    regioes_com_posto: frozenset[str] = field(default_factory=frozenset)
-    dist_posto: dict[str, float] | None = None
-    doses_aplicadas_anterior: dict[str, float] | None = None
+    notificados: np.ndarray
+    p_notif: np.ndarray
+    posto: np.ndarray
+    doses_aplicadas_anterior: np.ndarray | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -56,12 +61,12 @@ class EstimativaSaude:
     """Snapshot das estimativas internas da Saúde após o Passo 2."""
 
     turno: int
-    p_notif: dict[str, float]
-    novos_est: dict[str, float]
-    infectados_est: dict[str, float]
-    suscetiveis_est: dict[str, float]
-    imunes_est: dict[str, float]
-    infectados_est_reg: dict[str, float]
+    p_notif: np.ndarray
+    novos_est: np.ndarray
+    infectados_est: np.ndarray
+    suscetiveis_est: np.ndarray
+    imunes_est: np.ndarray
+    infectados_est_reg: np.ndarray
 
 
 # ---------------------------------------------------------------------------
@@ -90,10 +95,10 @@ class PropostaAlimentacao(PropostaBase):
     custo_cestas: float
     custo_transporte: float
     dist_rota: float
-    cestas_previstas: dict[str, float] = field(default_factory=dict)
-    custo_por_regiao: dict[str, float] = field(default_factory=dict)
-    custo_ciclo: dict[str, float] = field(default_factory=dict)
-    custo_ciclo_dep: dict[str, float] = field(default_factory=dict)
+    cestas_previstas: np.ndarray = field(default_factory=_array_vazio)
+    custo_por_regiao: np.ndarray = field(default_factory=_array_vazio)
+    custo_ciclo: np.ndarray = field(default_factory=_array_vazio)
+    custo_ciclo_dep: np.ndarray = field(default_factory=_array_vazio)
     fome_media_atual: float = 0.0
     fome_media_projetada: float = 0.0
     bairros_criticos: tuple[str, ...] = ()
@@ -166,57 +171,57 @@ class PropostaSaudeRegiao:
 
 @dataclass(frozen=True)
 class PropostaSaude(PropostaBase):
-    """Proposta consolidada do Secretário da Saúde com detalhamento por região."""
+    """Proposta consolidada do Secretário da Saúde (arrays na ordem de cidade.ids / cidade.regioes)."""
 
-    por_regiao: dict[str, PropostaSaudeRegiao]
-    infectados_est: dict[str, float] = field(default_factory=dict)
-    novos_est: dict[str, float] = field(default_factory=dict)
-    suscetiveis_est: dict[str, float] = field(default_factory=dict)
-    imunes_est: dict[str, float] = field(default_factory=dict)
-    p_notif: dict[str, float] = field(default_factory=dict)
-
-    @property
-    def pedido(self) -> dict[str, float]:
-        """Mapa P_r por região."""
-        return {r: p.pedido for r, p in self.por_regiao.items()}
+    por_regiao: tuple[PropostaSaudeRegiao, ...]
+    infectados_est: np.ndarray = field(default_factory=_array_vazio)
+    novos_est: np.ndarray = field(default_factory=_array_vazio)
+    suscetiveis_est: np.ndarray = field(default_factory=_array_vazio)
+    imunes_est: np.ndarray = field(default_factory=_array_vazio)
+    p_notif: np.ndarray = field(default_factory=_array_vazio)
 
     @property
-    def med_previsto(self) -> dict[str, float]:
-        """Mapa M_r por região."""
-        return {r: p.med_previsto for r, p in self.por_regiao.items()}
+    def pedido(self) -> np.ndarray:
+        """Array P_r na ordem de cidade.regioes."""
+        return np.array([p.pedido for p in self.por_regiao], dtype=float)
 
     @property
-    def transp_previsto(self) -> dict[str, float]:
-        """Mapa T_r por região."""
-        return {r: p.transp_previsto for r, p in self.por_regiao.items()}
+    def med_previsto(self) -> np.ndarray:
+        """Array M_r na ordem de cidade.regioes."""
+        return np.array([p.med_previsto for p in self.por_regiao], dtype=float)
 
     @property
-    def dist_rota(self) -> dict[str, float]:
-        """Mapa dist_rota_r por região."""
-        return {r: p.dist_rota for r, p in self.por_regiao.items()}
+    def transp_previsto(self) -> np.ndarray:
+        """Array T_r na ordem de cidade.regioes."""
+        return np.array([p.transp_previsto for p in self.por_regiao], dtype=float)
 
     @property
-    def dist_rota_posto(self) -> dict[str, float]:
-        """Mapa dist_rota_posto_r por região (para payback do posto)."""
-        return {r: p.dist_rota_posto for r, p in self.por_regiao.items()}
+    def dist_rota(self) -> np.ndarray:
+        """Array dist_rota_r na ordem de cidade.regioes."""
+        return np.array([p.dist_rota for p in self.por_regiao], dtype=float)
 
     @property
-    def transp_min(self) -> dict[str, float]:
-        """Mapa T_min por região."""
-        return {r: p.transp_min for r, p in self.por_regiao.items()}
+    def dist_rota_posto(self) -> np.ndarray:
+        """Array dist_rota_posto_r na ordem de cidade.regioes (para payback do posto)."""
+        return np.array([p.dist_rota_posto for p in self.por_regiao], dtype=float)
 
     @property
-    def infectados_est_reg(self) -> dict[str, float]:
-        """Mapa de infectados estimados (I_hat_r) por região."""
-        return {r: p.infectados_est_reg for r, p in self.por_regiao.items()}
+    def transp_min(self) -> np.ndarray:
+        """Array T_min na ordem de cidade.regioes."""
+        return np.array([p.transp_min for p in self.por_regiao], dtype=float)
+
+    @property
+    def infectados_est_reg(self) -> np.ndarray:
+        """Array de infectados estimados (I_hat_r) na ordem de cidade.regioes."""
+        return np.array([p.infectados_est_reg for p in self.por_regiao], dtype=float)
 
     @property
     def infectados_est_total(self) -> float:
-        return sum(p.infectados_est_reg for p in self.por_regiao.values())
+        return float(self.infectados_est_reg.sum())
 
     @property
     def custo_total(self) -> float:
-        return sum(p.pedido for p in self.por_regiao.values())
+        return float(self.pedido.sum())
 
     @property
     def pedido_total(self) -> float:
@@ -232,47 +237,55 @@ class PropostaSaude(PropostaBase):
 class AlocacaoAlimentacao:
     """
     Verba enviada pelo prefeito ao Secretário da Alimentação.
-    `reserva_regional` permite ao prefeito forçar entregas em regiões que o
-    secretário tenderia a sacrificar para minimizar custos.
+    `reserva_regional` (array de shape (n_regioes,)) permite ao prefeito forçar
+    entregas em regiões que o secretário tenderia a sacrificar para minimizar custos.
     """
 
     verba_total: float
-    reserva_regional: dict[str, float] = field(default_factory=dict)
+    reserva_regional: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         if self.verba_total < -_TOLERANCIA_FINANCEIRA:
             raise ValueError(f"verba_total negativa: {self.verba_total}")
-        for regiao, valor in self.reserva_regional.items():
-            if valor < -_TOLERANCIA_FINANCEIRA:
+        if self.reserva_regional is not None:
+            reserva = np.asarray(self.reserva_regional, dtype=float)
+            if reserva.ndim != 1:
                 raise ValueError(
-                    f"reserva_regional negativa para {regiao}: {valor}"
+                    f"reserva_regional deve ser 1D, recebeu shape {reserva.shape}"
                 )
-        soma_reservas = sum(self.reserva_regional.values())
-        if soma_reservas > self.verba_total + _TOLERANCIA_FINANCEIRA:
-            raise ValueError(
-                f"Soma das reservas regionais ({soma_reservas:.2f}) excede "
-                f"verba_total ({self.verba_total:.2f})."
-            )
+            if np.any(reserva < -_TOLERANCIA_FINANCEIRA):
+                raise ValueError(f"reserva_regional contém valor negativo: {reserva}")
+            soma_reservas = float(reserva.sum())
+            if soma_reservas > self.verba_total + _TOLERANCIA_FINANCEIRA:
+                raise ValueError(
+                    f"Soma das reservas regionais ({soma_reservas:.2f}) excede "
+                    f"verba_total ({self.verba_total:.2f})."
+                )
+            object.__setattr__(self, "reserva_regional", reserva)
 
     @property
     def verba_livre(self) -> float:
-        return max(0.0, self.verba_total - sum(self.reserva_regional.values()))
+        soma = 0.0 if self.reserva_regional is None else float(self.reserva_regional.sum())
+        return max(0.0, self.verba_total - soma)
 
 
 @dataclass(frozen=True)
 class AlocacaoSaude:
-    """Verba enviada pelo prefeito ao Secretário da Saúde (V_r por região)."""
+    """Verba enviada pelo prefeito ao Secretário da Saúde (V_r na ordem de cidade.regioes)."""
 
-    verba_saude: dict[str, float]
+    verba_saude: np.ndarray
 
     def __post_init__(self) -> None:
-        for regiao, valor in self.verba_saude.items():
-            if valor < -_TOLERANCIA_FINANCEIRA:
-                raise ValueError(f"verba_saude negativa para {regiao}: {valor}")
+        verba = np.asarray(self.verba_saude, dtype=float)
+        if verba.ndim != 1:
+            raise ValueError(f"verba_saude deve ser 1D, recebeu shape {verba.shape}")
+        if np.any(verba < -_TOLERANCIA_FINANCEIRA):
+            raise ValueError(f"verba_saude contém valor negativo: {verba}")
+        object.__setattr__(self, "verba_saude", verba)
 
     @property
     def verba_total(self) -> float:
-        return sum(self.verba_saude.values())
+        return float(self.verba_saude.sum())
 
 
 # ---------------------------------------------------------------------------
@@ -317,7 +330,7 @@ class ResultadoExecucaoBase:
 class ResultadoExecucaoAlimentacao(ResultadoExecucaoBase):
     """Ações e custos efetivos do Secretário da Alimentação no turno."""
 
-    cestas: dict[str, float] = field(default_factory=dict)
+    cestas: np.ndarray = field(default_factory=_array_vazio)
 
 
 @dataclass(frozen=True)
@@ -333,7 +346,7 @@ class ExecucaoSaudeRegiao:
     gasto_med: float
     gasto_transporte: float
     rota: Any = None
-    doses: dict[str, float] = field(default_factory=dict)
+    doses: np.ndarray = field(default_factory=_array_vazio)
 
     @property
     def gasto_total(self) -> float:
@@ -356,5 +369,5 @@ class ExecucaoSaudeRegiao:
 class ResultadoExecucaoSaude(ResultadoExecucaoBase):
     """Ações e custos efetivos do Secretário da Saúde no turno."""
 
-    doses: dict[str, float] = field(default_factory=dict)
-    por_regiao: dict[str, ExecucaoSaudeRegiao] = field(default_factory=dict)
+    doses: np.ndarray = field(default_factory=_array_vazio)
+    por_regiao: tuple[ExecucaoSaudeRegiao, ...] = ()
