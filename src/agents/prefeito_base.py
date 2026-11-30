@@ -158,6 +158,30 @@ def criar_contexto_turno(
     )
 
 
+def alocar_saude_proporcional(
+    cidade: Cidade, pedidos: dict[str, float], verba_disponivel: float
+) -> AlocacaoSaude:
+    """Divide `verba_disponivel` entre regiões proporcionalmente aos pedidos."""
+    verba = max(0.0, float(verba_disponivel))
+    regioes = [str(r) for r in cidade.regioes]
+    pedidos_limpos = {r: max(0.0, float(pedidos.get(r, 0.0))) for r in regioes}
+    total_pedido = sum(pedidos_limpos.values())
+
+    if verba <= _TOL or total_pedido <= _TOL:
+        return AlocacaoSaude(verba_saude={r: 0.0 for r in regioes})
+
+    if verba >= total_pedido:
+        return AlocacaoSaude(verba_saude=pedidos_limpos)
+
+    fator = verba / total_pedido
+    verba_saude = {r: pedidos_limpos[r] * fator for r in regioes}
+    excesso = sum(verba_saude.values()) - verba
+    if excesso > 0.0:
+        maior_regiao = max(regioes, key=lambda r: verba_saude[r])
+        verba_saude[maior_regiao] = max(0.0, verba_saude[maior_regiao] - excesso)
+    return AlocacaoSaude(verba_saude=verba_saude)
+
+
 class PrefeitoBase(ABC):
     """Classe base para os prefeitos (Reativo, Guloso, Nível 3 e Oráculo)."""
 
@@ -184,24 +208,7 @@ class PrefeitoBase(ABC):
         self, pedidos: dict[str, float], verba_disponivel: float
     ) -> AlocacaoSaude:
         """Divide `verba_disponivel` entre regiões proporcionalmente aos pedidos."""
-        verba = max(0.0, float(verba_disponivel))
-        regioes = [str(r) for r in self.cidade.regioes]
-        pedidos_limpos = {r: max(0.0, float(pedidos.get(r, 0.0))) for r in regioes}
-        total_pedido = sum(pedidos_limpos.values())
-
-        if verba <= _TOL or total_pedido <= _TOL:
-            return AlocacaoSaude(verba_saude={r: 0.0 for r in regioes})
-
-        if verba >= total_pedido:
-            return AlocacaoSaude(verba_saude=pedidos_limpos)
-
-        fator = verba / total_pedido
-        verba_saude = {r: pedidos_limpos[r] * fator for r in regioes}
-        excesso = sum(verba_saude.values()) - verba
-        if excesso > 0.0:
-            maior_regiao = max(regioes, key=lambda r: verba_saude[r])
-            verba_saude[maior_regiao] = max(0.0, verba_saude[maior_regiao] - excesso)
-        return AlocacaoSaude(verba_saude=verba_saude)
+        return alocar_saude_proporcional(self.cidade, pedidos, verba_disponivel)
 
     def _validar_decisao(
         self, contexto: ContextoTurnoPrefeito, decisao: DecisaoPrefeito
