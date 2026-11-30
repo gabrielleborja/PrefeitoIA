@@ -9,8 +9,8 @@ from .params import Params
 
 @dataclass
 class CityState:
-    S: np.ndarray           
-    I: np.ndarray           
+    S: np.ndarray #qntd suscetiveis      
+    I: np.ndarray #qntd infectados   
     imunes: np.ndarray       
     fome: np.ndarray       
     seguranca: np.ndarray  
