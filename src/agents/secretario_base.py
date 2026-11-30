@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import copy
 from abc import ABC, abstractmethod
-from typing import Any, Generic, Self, TypeVar
+from typing import Generic, Self, TypeVar
 
 import numpy as np
 
 from src.environment.cidade import Cidade, ID_PREFEITURA
+from src.environment.params import Params
 
 from .propostas import (
     ALGORITMOS_BUSCA_VALIDOS,
@@ -35,11 +36,11 @@ class SecretarioBase(ABC, Generic[TObs, TProp, TAloc, TExec]):
     def __init__(
         self,
         cidade: Cidade,
-        params: Any,
+        params: Params,
         algoritmo_busca: AlgoritmoBusca = "astar",
     ) -> None:
         self.cidade: Cidade = cidade
-        self.params: Any = params
+        self.params: Params = params
         self._algoritmo_busca: AlgoritmoBusca = "astar"
         self.definir_algoritmo_busca(algoritmo_busca)
 
@@ -64,19 +65,27 @@ class SecretarioBase(ABC, Generic[TObs, TProp, TAloc, TExec]):
     # Utilitários sobre o grafo de `Cidade`
     # ------------------------------------------------------------------
 
-    def bairros_da_regiao(self, regiao: str) -> list[str]:
+    def _indice_regiao(self, regiao: int | str) -> int:
+        if isinstance(regiao, (int, np.integer)):
+            idx = int(regiao)
+            if not (0 <= idx < len(self.cidade.regioes)):
+                raise IndexError(f"Índice de região inválido: {idx}")
+            return idx
+        return self.cidade.regioes.index(regiao)
+
+    def bairros_da_regiao(self, regiao: int | str) -> list[str]:
         """Retorna os IDs dos bairros pertencentes à região informada."""
-        idx_regiao = list(self.cidade.regioes).index(regiao)
+        idx_regiao = self._indice_regiao(regiao)
         indices = np.flatnonzero(self.cidade.regiao == idx_regiao)
         return [self.cidade.ids[int(i)] for i in indices]
 
-    def origem_para_regiao(self, regiao: str, tem_instalacao: bool) -> str:
+    def origem_para_regiao(self, regiao: int | str, tem_instalacao: bool) -> str:
         """
         Retorna o nó de origem das rotas da região:
         o bairro mediana caso haja instalação (depósito/posto), ou a prefeitura.
         """
         if tem_instalacao:
-            idx_regiao = list(self.cidade.regioes).index(regiao)
+            idx_regiao = self._indice_regiao(regiao)
             idx_bairro = int(self.cidade.mediana[idx_regiao])
             return self.cidade.ids[idx_bairro]
         return ID_PREFEITURA
@@ -137,13 +146,19 @@ class SecretarioBase(ABC, Generic[TObs, TProp, TAloc, TExec]):
         self._resetar_estado_interno()
 
     def _resetar_estado_interno(self) -> None:
-        # Pra as subclasses limparem memória
+        # Para as subclasses limparem memória
         return None
 
-    def clonar(self, nova_cidade: Cidade | None = None) -> Self:
+    def clonar(
+        self,
+        nova_cidade: Cidade | None = None,
+        novos_params: Params | None = None,
+    ) -> Self:
         copia = copy.copy(self)
         if nova_cidade is not None:
             copia.cidade = nova_cidade
+        if novos_params is not None:
+            copia.params = novos_params
         copia.ultima_observacao = copy.deepcopy(self.ultima_observacao)
         copia.ultima_proposta = copy.deepcopy(self.ultima_proposta)
         copia.ultimo_resultado = copy.deepcopy(self.ultimo_resultado)
@@ -151,5 +166,5 @@ class SecretarioBase(ABC, Generic[TObs, TProp, TAloc, TExec]):
         return copia
 
     def _clonar_estado_interno(self, origem: Self) -> None:
-        # Hook para subclasses duplicarem coleções mutáveis próprias
+        # Hook para subclasses duplicarem coleções/arrays mutáveis próprios
         return None

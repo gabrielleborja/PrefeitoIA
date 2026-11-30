@@ -1,118 +1,126 @@
-from dataclasses import dataclass
-from types import SimpleNamespace
+import math
 
+import networkx as nx
 import numpy as np
 import pytest
 
 from src.agents.alimentacao import SecretarioAlimentacao
 from src.agents.propostas import AlocacaoAlimentacao, ObservacaoAlimentacao
+from src.environment.cidade import Cidade, montar_cidade
+from src.environment.fome import aplicar_entregas, fome_media, passo_fome
+from src.environment.state import estado_inicial
+from src.utils import criar_rng
+from tests.helpers import cidade_teste_real, params_reais
 
 
-@dataclass(frozen=True)
-class RotaFake:
-    origem: str
-    destinos: tuple[str, ...]
-    distancia: float
-
-
-def criar_cidade_teste():
-    """
-    Prefeitura em (0, 0).
-    Região 'azul' próxima: A1=(10, 0), A2=(20, 0).
-    Região 'verde' distante: V1=(200, 0), V2=(210, 0).
-    """
-    return SimpleNamespace(
-        ids=["P", "A1", "A2", "V1", "V2"],
-        regioes=("azul", "verde"),
-        regiao=np.array([-1, 0, 0, 1, 1], dtype=int),
-        pop=np.array([0, 1000, 1000, 1000, 1000], dtype=float),
-        pos=np.array(
-            [[0.0, 0.0], [10.0, 0.0], [20.0, 0.0], [200.0, 0.0], [210.0, 0.0]]
-        ),
-        mediana=np.array([1, 3], dtype=int),  # A1 e V1
-    )
-
-
-def calculador_rota_euclidiano(cidade, origem, destinos, algoritmo):
-    """Vizinho mais próximo com distância euclidiana para testes unitários isolados."""
-    idx_por_id = {nid: i for i, nid in enumerate(cidade.ids)}
-    atual = origem
-    restantes = set(destinos)
-    ordem = []
-    dist_total = 0.0
-
-    while restantes:
-        pos_atual = cidade.pos[idx_por_id[atual]]
-        prox = min(
-            sorted(restantes),
-            key=lambda b: float(np.linalg.norm(cidade.pos[idx_por_id[b]] - pos_atual)),
-        )
-        dist_total += float(np.linalg.norm(cidade.pos[idx_por_id[prox]] - pos_atual))
-        ordem.append(prox)
-        restantes.remove(prox)
-        atual = prox
-
-    return RotaFake(origem=origem, destinos=tuple(ordem), distancia=dist_total)
-
-
-def criar_params(**overrides):
-    base = {
-        "cresc_fome": 0.5,
-        "eficacia_cesta": 0.5,
-        "fome_retorno": 0.05,
-        "cestas_por_hab": 0.1,
-        "duracao_seguranca": 3,
-        "duracao_seguranca_dep": 6,
-        "preco_cesta": 1.0,
-        "custo_km": 2.0,
-        "fome_max": 0.25,
+def _cidade_duas_regioes_distantes() -> Cidade:
+    """Cidade real (montar_cidade) com região próxima ('azul') e distante ('verde')."""
+    pos = {
+        "P": (0.0, 0.0),
+        "A1": (10.0, 0.0),
+        "A2": (20.0, 0.0),
+        "V1": (200.0, 0.0),
+        "V2": (210.0, 0.0),
     }
-    base.update(overrides)
-    return base
+    grafo = nx.Graph()
+    grafo.add_node("P", regiao=None, pop=0, pos=pos["P"])
+    grafo.add_node("A1", regiao="azul", pop=1000, pos=pos["A1"])
+    grafo.add_node("A2", regiao="azul", pop=1000, pos=pos["A2"])
+    grafo.add_node("V1", regiao="verde", pop=1000, pos=pos["V1"])
+    grafo.add_node("V2", regiao="verde", pop=1000, pos=pos["V2"])
+    for u, v in [("P", "A1"), ("A1", "A2"), ("P", "V1"), ("V1", "V2")]:
+        grafo.add_edge(
+            u, v, weight=math.hypot(pos[u][0] - pos[v][0], pos[u][1] - pos[v][1])
+        )
+    return montar_cidade(grafo)
 
 
-def test_proposta_zero_quando_fome_projetada_ja_esta_abaixo_do_limite():
-    sec = SecretarioAlimentacao(
-        criar_cidade_teste(),
-        criar_params(fome_max=0.40),
-        calculador_rota=calculador_rota_euclidiano,
-    )
+def test_turno_completo_com_cidade_e_params_reais():
+    cidade = cidade_teste_real()
+    params = params_reais(fome_max=0.20)
+    estado = estado_inicial(cidade, params, criar_rng(42))
+    estado.fome = np.array([0.35, 0.35, 0.35])
+    estado.seguranca = np.array([0, 0, 0], dtype=int)
+
+    sec = SecretarioAlimentacao(cidade, params)
     obs = ObservacaoAlimentacao(
-        turno=1,
-        fome={"A1": 0.10, "A2": 0.10, "V1": 0.10, "V2": 0.10},
-        seguranca={"A1": 2, "A2": 2, "V1": 2, "V2": 2},
-    )
-    sec.observar(obs)
-    prop = sec.propor()
-
-    assert prop.custo_minimo == pytest.approx(0.0)
-    assert prop.cestas_previstas == {}
-    assert prop.fome_media_projetada == pytest.approx(0.10)
-    # Custos de ciclo continuam disponíveis para o Prefeito Guloso
-    assert prop.custo_ciclo["verde"] > prop.custo_ciclo_dep["verde"]
-    assert prop.custo_ciclo["azul"] > prop.custo_ciclo_dep["azul"]
-
-
-def test_sacrifica_regiao_distante_para_minimizar_custo_e_garante_fome_max():
-    sec = SecretarioAlimentacao(
-        criar_cidade_teste(),
-        criar_params(fome_max=0.25),
-        calculador_rota=calculador_rota_euclidiano,
-    )
-    obs = ObservacaoAlimentacao(
-        turno=2,
-        fome={"A1": 0.25, "A2": 0.25, "V1": 0.25, "V2": 0.25},
-        seguranca={"A1": 1, "A2": 1, "V1": 1, "V2": 1},
+        turno=estado.turno,
+        fome=estado.fome.copy(),
+        seguranca=estado.seguranca.copy(),
+        deposito=estado.deposito.copy(),
     )
     sec.observar(obs)
     prop = sec.propor()
 
     assert prop.custo_minimo > 0.0
-    assert prop.fome_media_projetada <= 0.25 + 1e-9
+    assert prop.cestas_previstas.shape == (cidade.n,)
+    assert prop.custo_por_regiao.shape == (len(cidade.regioes),)
+    assert prop.custo_ciclo.shape == (len(cidade.regioes),)
+    assert prop.custo_ciclo_dep.shape == (len(cidade.regioes),)
+    assert prop.fome_media_projetada <= params.fome_max + 1e-6
+
+    res = sec.executar(AlocacaoAlimentacao(verba_total=prop.custo_minimo))
+    assert res.cestas.shape == (cidade.n,)
+    assert res.gasto_total == pytest.approx(prop.custo_minimo)
+    assert res.sobra_devolvida == pytest.approx(0.0)
+
+    desperdicio = aplicar_entregas(estado, cidade, res.cestas)
+    passo_fome(estado, cidade)
+    assert np.allclose(desperdicio, 0.0)
+    assert fome_media(estado, cidade) == pytest.approx(
+        prop.fome_media_projetada, abs=1e-6
+    )
+    assert fome_media(estado, cidade) <= params.fome_max + 1e-6
+
+
+def test_proposta_zero_quando_fome_projetada_ja_esta_abaixo_do_limite():
+    cidade = cidade_teste_real()
+    params = params_reais(fome_max=0.40)
+    sec = SecretarioAlimentacao(cidade, params)
+    obs = ObservacaoAlimentacao(
+        turno=1,
+        fome=np.array([0.10, 0.10, 0.10]),
+        seguranca=np.array([2, 2, 2], dtype=int),
+        deposito=np.zeros(len(cidade.regioes), dtype=bool),
+    )
+    sec.observar(obs)
+    prop = sec.propor()
+
+    assert prop.custo_minimo == pytest.approx(0.0)
+    assert np.allclose(prop.cestas_previstas, 0.0)
+    assert prop.fome_media_projetada == pytest.approx(0.10)
+    # Custos de ciclo continuam disponíveis em array (n_regioes,) para o Prefeito Guloso
+    assert np.all(prop.custo_ciclo > prop.custo_ciclo_dep)
+
+
+def test_sacrifica_regiao_distante_para_minimizar_custo_e_garante_fome_max():
+    cidade = _cidade_duas_regioes_distantes()
+    params = params_reais(
+        cresc_fome=0.5,
+        pessoas_por_cesta=3.0,
+        preco_cesta=1.0,
+        custo_km=2.0,
+        fome_max=0.25,
+    )
+    sec = SecretarioAlimentacao(cidade, params)
+    obs = ObservacaoAlimentacao(
+        turno=2,
+        fome=np.array([0.25, 0.25, 0.25, 0.25]),
+        seguranca=np.array([0, 0, 0, 0], dtype=int),
+        deposito=np.zeros(len(cidade.regioes), dtype=bool),
+    )
+    sec.observar(obs)
+    prop = sec.propor()
+
+    assert prop.custo_minimo > 0.0
+    assert prop.fome_media_projetada <= params.fome_max + 1e-6
+
+    idx_a1, idx_a2 = cidade.ids.index("A1"), cidade.ids.index("A2")
+    idx_v1, idx_v2 = cidade.ids.index("V1"), cidade.ids.index("V2")
     # Prefere a região azul (próxima) e sacrifica a verde (distante)
-    assert any(b in prop.cestas_previstas for b in ("A1", "A2"))
-    assert "V1" not in prop.cestas_previstas
-    assert "V2" not in prop.cestas_previstas
+    assert prop.cestas_previstas[idx_a1] > 0.0 or prop.cestas_previstas[idx_a2] > 0.0
+    assert prop.cestas_previstas[idx_v1] == pytest.approx(0.0)
+    assert prop.cestas_previstas[idx_v2] == pytest.approx(0.0)
 
     res = sec.executar(AlocacaoAlimentacao(verba_total=prop.custo_minimo))
     assert res.gasto_total == pytest.approx(prop.custo_minimo)
@@ -120,48 +128,56 @@ def test_sacrifica_regiao_distante_para_minimizar_custo_e_garante_fome_max():
 
 
 def test_reserva_regional_forca_entrega_na_regiao_distante():
-    sec = SecretarioAlimentacao(
-        criar_cidade_teste(),
-        criar_params(fome_max=0.25),
-        calculador_rota=calculador_rota_euclidiano,
+    cidade = _cidade_duas_regioes_distantes()
+    params = params_reais(
+        cresc_fome=0.5,
+        pessoas_por_cesta=3.0,
+        preco_cesta=1.0,
+        custo_km=2.0,
+        fome_max=0.25,
     )
+    sec = SecretarioAlimentacao(cidade, params)
     obs = ObservacaoAlimentacao(
         turno=3,
-        fome={"A1": 0.25, "A2": 0.25, "V1": 0.25, "V2": 0.25},
-        seguranca={"A1": 1, "A2": 1, "V1": 1, "V2": 1},
+        fome=np.array([0.25, 0.25, 0.25, 0.25]),
+        seguranca=np.array([0, 0, 0, 0], dtype=int),
+        deposito=np.zeros(len(cidade.regioes), dtype=bool),
     )
     sec.observar(obs)
     prop = sec.propor()
 
-    # Reserva específica para a região verde (custo até V1 = 200*2 + 100*1 = 500)
+    idx_verde = cidade.regioes.index("verde")
+    reserva = np.zeros(len(cidade.regioes), dtype=float)
+    reserva[idx_verde] = 900.0  # cobre transporte (200*2=400) + cestas em V1 (1000/3 ≈ 333.33)
     aloc = AlocacaoAlimentacao(
-        verba_total=prop.custo_minimo + 600.0,
-        reserva_regional={"verde": 600.0},
+        verba_total=prop.custo_minimo + 900.0,
+        reserva_regional=reserva,
     )
     res = sec.executar(aloc)
 
-    assert "V1" in res.cestas
-    assert res.cestas["V1"] >= 100.0
+    idx_v1 = cidade.ids.index("V1")
+    assert res.cestas[idx_v1] >= (1000.0 / 3.0) - 1e-6
     assert res.gasto_total <= aloc.verba_total + 1e-9
 
 
 def test_deposito_muda_origem_para_mediana_e_barateia_transporte():
-    sec = SecretarioAlimentacao(
-        criar_cidade_teste(),
-        criar_params(fome_max=0.20),
-        calculador_rota=calculador_rota_euclidiano,
-    )
+    cidade = cidade_teste_real()
+    params = params_reais(fome_max=0.20)
+    sec = SecretarioAlimentacao(cidade, params)
+
+    # Apenas S1 (sul) tem fome alta; com depósito na região sul (mediana = S1),
+    # a rota sai do próprio S1 com distância 0 em vez de 130 desde P.
     obs_sem = ObservacaoAlimentacao(
         turno=4,
-        fome={"A1": 0.0, "A2": 0.0, "V1": 0.50, "V2": 0.50},
-        seguranca={"A1": 3, "A2": 3, "V1": 1, "V2": 1},
-        regioes_com_deposito=frozenset(),
+        fome=np.array([0.0, 0.0, 0.60]),
+        seguranca=np.array([3, 3, 0], dtype=int),
+        deposito=np.array([False, False], dtype=bool),
     )
     obs_com = ObservacaoAlimentacao(
         turno=4,
-        fome={"A1": 0.0, "A2": 0.0, "V1": 0.50, "V2": 0.50},
-        seguranca={"A1": 3, "A2": 3, "V1": 1, "V2": 1},
-        regioes_com_deposito=frozenset({"verde"}),
+        fome=np.array([0.0, 0.0, 0.60]),
+        seguranca=np.array([3, 3, 0], dtype=int),
+        deposito=np.array([False, True], dtype=bool),
     )
 
     sec.observar(obs_sem)
@@ -170,46 +186,43 @@ def test_deposito_muda_origem_para_mediana_e_barateia_transporte():
     sec.observar(obs_com)
     prop_com = sec.propor()
 
-    # Com depósito em V1, a rota sai de V1 em vez de P (200 de distância economizados)
     assert prop_com.custo_transporte < prop_sem.custo_transporte
     assert prop_com.custo_minimo < prop_sem.custo_minimo
 
 
 def test_verba_extra_reduz_fome_alem_do_minimo_e_devolve_sobra_quando_zera():
-    sec = SecretarioAlimentacao(
-        criar_cidade_teste(),
-        criar_params(fome_max=0.30),
-        calculador_rota=calculador_rota_euclidiano,
-    )
+    cidade = cidade_teste_real()
+    params = params_reais(fome_max=0.30)
+    sec = SecretarioAlimentacao(cidade, params)
     obs = ObservacaoAlimentacao(
         turno=5,
-        fome={"A1": 0.40, "A2": 0.40, "V1": 0.10, "V2": 0.10},
-        seguranca={"A1": 1, "A2": 1, "V1": 3, "V2": 3},
+        fome=np.array([0.45, 0.45, 0.20]),
+        seguranca=np.array([0, 0, 2], dtype=int),
+        deposito=np.zeros(len(cidade.regioes), dtype=bool),
     )
     sec.observar(obs)
     prop = sec.propor()
 
     res_min = sec.executar(AlocacaoAlimentacao(verba_total=prop.custo_minimo))
-    res_extra = sec.executar(AlocacaoAlimentacao(verba_total=prop.custo_minimo + 500.0))
+    res_extra = sec.executar(AlocacaoAlimentacao(verba_total=prop.custo_minimo + 1000.0))
 
-    assert sum(res_extra.cestas.values()) > sum(res_min.cestas.values())
-    assert res_extra.gasto_total <= prop.custo_minimo + 500.0 + 1e-9
+    assert res_extra.cestas.sum() > res_min.cestas.sum()
+    assert res_extra.gasto_total <= prop.custo_minimo + 1000.0 + 1e-9
 
-    # Com verba gigantesca, zera a fome possível e devolve o excesso ao caixa
+    # Com verba gigantesca, zera toda a fome e devolve o excesso ao caixa
     res_ilimitada = sec.executar(AlocacaoAlimentacao(verba_total=100_000.0))
-    assert res_ilimitada.sobra_devolvida > 90_000.0
+    assert res_ilimitada.sobra_devolvida > 80_000.0
 
 
 def test_subfinanciamento_nunca_excede_verba_recebida():
-    sec = SecretarioAlimentacao(
-        criar_cidade_teste(),
-        criar_params(fome_max=0.10),
-        calculador_rota=calculador_rota_euclidiano,
-    )
+    cidade = cidade_teste_real()
+    params = params_reais(fome_max=0.10)
+    sec = SecretarioAlimentacao(cidade, params)
     obs = ObservacaoAlimentacao(
         turno=6,
-        fome={"A1": 0.40, "A2": 0.40, "V1": 0.40, "V2": 0.40},
-        seguranca={"A1": 1, "A2": 1, "V1": 1, "V2": 1},
+        fome=np.array([0.40, 0.40, 0.40]),
+        seguranca=np.array([0, 0, 0], dtype=int),
+        deposito=np.zeros(len(cidade.regioes), dtype=bool),
     )
     sec.observar(obs)
     prop = sec.propor()
@@ -221,20 +234,34 @@ def test_subfinanciamento_nunca_excede_verba_recebida():
     assert res.sobra_devolvida >= 0.0
 
 
-def test_suporta_cestas_por_hab_igual_a_zero():
-    sec = SecretarioAlimentacao(
-        criar_cidade_teste(),
-        criar_params(cestas_por_hab=0.0, fome_max=0.10),
-        calculador_rota=calculador_rota_euclidiano,
-    )
-    obs = ObservacaoAlimentacao(
+def test_clonar_alimentacao_executar_no_clone_nao_altera_original():
+    cidade = cidade_teste_real()
+    params = params_reais(fome_max=0.20)
+    sec = SecretarioAlimentacao(cidade, params)
+    obs1 = ObservacaoAlimentacao(
         turno=1,
-        fome={"A1": 0.0, "A2": 0.0, "V1": 0.20, "V2": 0.20},
-        seguranca={"A1": 1, "A2": 1, "V1": 2, "V2": 2},
+        fome=np.array([0.30, 0.30, 0.30]),
+        seguranca=np.array([0, 0, 0], dtype=int),
+        deposito=np.zeros(len(cidade.regioes), dtype=bool),
     )
-    sec.observar(obs)
-    prop = sec.propor()
+    sec.observar(obs1)
+    prop1 = sec.propor()
+    res1 = sec.executar(AlocacaoAlimentacao(verba_total=prop1.custo_minimo))
 
-    assert prop.fome_media_projetada <= 0.10 + 1e-9
-    for qtd in prop.cestas_previstas.values():
-        assert qtd > 0.0
+    clone = sec.clonar()
+    obs2 = ObservacaoAlimentacao(
+        turno=2,
+        fome=np.array([0.80, 0.80, 0.80]),
+        seguranca=np.array([0, 0, 0], dtype=int),
+        deposito=np.array([True, True], dtype=bool),
+    )
+    clone.observar(obs2)
+    prop_clone = clone.propor()
+    res_clone = clone.executar(AlocacaoAlimentacao(verba_total=prop_clone.custo_minimo))
+
+    assert res_clone.turno == 2
+    assert sec.ultima_observacao is not None and sec.ultima_observacao.turno == 1
+    assert sec.ultima_proposta is not None and sec.ultima_proposta.turno == 1
+    assert sec.ultimo_resultado is not None and sec.ultimo_resultado.turno == 1
+    assert np.allclose(sec.ultimo_resultado.cestas, res1.cestas)
+    assert np.allclose(sec.ultima_proposta.cestas_previstas, prop1.cestas_previstas)
