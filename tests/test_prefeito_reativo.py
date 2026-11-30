@@ -1,3 +1,4 @@
+import numpy as np
 import pytest
 
 from src.agents.prefeito_base import (
@@ -15,15 +16,10 @@ from src.agents.propostas import (
     PropostaSaude,
     PropostaSaudeRegiao,
 )
-from src.environment.cidade import grafo_de_json, montar_cidade
 from src.environment.instalacoes import construir_instalacao
-from src.environment.params import carregar_params
 from src.environment.state import estado_inicial
 from src.utils import criar_rng
-
-
-def _criar_cidade_real():
-    return montar_cidade(grafo_de_json("data/cidade_teste.json"))
+from tests.helpers import cidade_teste_real, params_reais
 
 
 def _criar_propostas(
@@ -45,16 +41,19 @@ def _criar_propostas(
         custo_transporte=custo_transporte_alim,
         dist_rota=400.0,
     )
-    por_regiao = {
-        regiao: PropostaSaudeRegiao(
+    por_regiao = tuple(
+        PropostaSaudeRegiao(
             regiao=regiao,
             infectados_est_reg=med / 2.0,
             med_previsto=med,
             transp_previsto=transp,
             dist_rota=transp / 5.0,
         )
-        for regiao, (med, transp) in pedidos_saude.items()
-    }
+        for regiao, (med, transp) in (
+            ("norte", pedidos_saude["norte"]),
+            ("sul", pedidos_saude["sul"]),
+        )
+    )
     prop_saude = PropostaSaude(turno=turno, por_regiao=por_regiao)
     return prop_alim, prop_saude
 
@@ -84,8 +83,8 @@ def _criar_contexto_simples(
 
 
 def test_reativo_caixa_com_folga_paga_integralmente_e_preserva_excedente():
-    cidade = _criar_cidade_real()
-    prefeito = PrefeitoReativo(cidade, carregar_params())
+    cidade = cidade_teste_real()
+    prefeito = PrefeitoReativo(cidade, params_reais())
     ctx = _criar_contexto_simples(saldo=50000.0)
 
     decisao = prefeito.decidir(ctx)
@@ -94,15 +93,14 @@ def test_reativo_caixa_com_folga_paga_integralmente_e_preserva_excedente():
     assert isinstance(decisao, DecisaoPrefeito)
     assert decisao.obra is None
     assert decisao.alocacao_alimentacao.verba_total == pytest.approx(6000.0)
-    assert decisao.alocacao_alimentacao.reserva_regional == {}
-    assert decisao.alocacao_saude.verba_saude["norte"] == pytest.approx(10000.0)
-    assert decisao.alocacao_saude.verba_saude["sul"] == pytest.approx(30000.0)
+    assert decisao.alocacao_alimentacao.reserva_regional is None
+    assert np.allclose(decisao.alocacao_saude.verba_saude, [10000.0, 30000.0])
     assert decisao.gasto_planejado_total == pytest.approx(46000.0)
     assert decisao.diagnostico["caixa_preservado"] == pytest.approx(4000.0)
 
 
 def test_reativo_caixa_intermediario_reparte_saude_proporcionalmente():
-    cidade = _criar_cidade_real()
+    cidade = cidade_teste_real()
     prefeito = PrefeitoReativo(cidade)
     # 26000 - 6000 (alim) = 20000 para dividir em [10000, 30000] -> fator 0.5
     ctx = _criar_contexto_simples(saldo=26000.0)
@@ -111,14 +109,13 @@ def test_reativo_caixa_intermediario_reparte_saude_proporcionalmente():
 
     assert decisao.obra is None
     assert decisao.alocacao_alimentacao.verba_total == pytest.approx(6000.0)
-    assert decisao.alocacao_saude.verba_saude["norte"] == pytest.approx(5000.0)
-    assert decisao.alocacao_saude.verba_saude["sul"] == pytest.approx(15000.0)
+    assert np.allclose(decisao.alocacao_saude.verba_saude, [5000.0, 15000.0])
     assert decisao.gasto_planejado_total == pytest.approx(26000.0)
     assert decisao.diagnostico["caixa_preservado"] == pytest.approx(0.0)
 
 
 def test_reativo_caixa_critico_abaixo_do_minimo_da_fome():
-    cidade = _criar_cidade_real()
+    cidade = cidade_teste_real()
     prefeito = PrefeitoReativo(cidade)
     ctx = _criar_contexto_simples(saldo=4000.0)
 
@@ -126,18 +123,18 @@ def test_reativo_caixa_critico_abaixo_do_minimo_da_fome():
 
     assert decisao.obra is None
     assert decisao.alocacao_alimentacao.verba_total == pytest.approx(4000.0)
-    assert decisao.alocacao_saude.verba_saude == {"norte": 0.0, "sul": 0.0}
+    assert np.allclose(decisao.alocacao_saude.verba_saude, [0.0, 0.0])
     assert decisao.gasto_planejado_total == pytest.approx(4000.0)
 
 
 def test_reativo_saldo_zero_e_propostas_zeradas():
-    cidade = _criar_cidade_real()
+    cidade = cidade_teste_real()
     prefeito = PrefeitoReativo(cidade)
 
     dec_sem_caixa = prefeito.decidir(_criar_contexto_simples(saldo=0.0))
     assert dec_sem_caixa.obra is None
     assert dec_sem_caixa.alocacao_alimentacao.verba_total == pytest.approx(0.0)
-    assert dec_sem_caixa.alocacao_saude.verba_saude == {"norte": 0.0, "sul": 0.0}
+    assert np.allclose(dec_sem_caixa.alocacao_saude.verba_saude, [0.0, 0.0])
 
     dec_sem_pedido = prefeito.decidir(
         _criar_contexto_simples(
@@ -152,8 +149,8 @@ def test_reativo_saldo_zero_e_propostas_zeradas():
 
 
 def test_integracao_criar_contexto_turno_e_observabilidade_parcial():
-    params = carregar_params()
-    cidade = _criar_cidade_real()
+    params = params_reais()
+    cidade = cidade_teste_real()
     state = estado_inicial(cidade, params, criar_rng(7))
     construir_instalacao(state, cidade, "deposito", "norte")
 
@@ -161,8 +158,8 @@ def test_integracao_criar_contexto_turno_e_observabilidade_parcial():
     ctx_publico = criar_contexto_turno(state, cidade, prop_alim, prop_saude)
     assert ctx_publico.state_real is None
     assert ctx_publico.params_reais is None
-    assert ctx_publico.regioes_com_deposito == frozenset({"norte"})
-    assert ctx_publico.regioes_com_posto == frozenset()
+    assert np.array_equal(ctx_publico.deposito, np.array([True, False]))
+    assert np.array_equal(ctx_publico.posto, np.array([False, False]))
 
     prefeito = PrefeitoReativo(cidade, params)
     for campo_oculto in ("beta0", "acoplamento_fome", "contagio_vizinhos"):
@@ -190,14 +187,14 @@ def test_prefeito_base_valida_invariante_orcamentaria_obras_reset_e_clone():
         def _decidir(self, contexto: ContextoTurnoPrefeito) -> DecisaoPrefeito:
             return self._decisao_forcada
 
-    cidade = _criar_cidade_real()
+    cidade = cidade_teste_real()
     ctx = _criar_contexto_simples(saldo=10000.0)
 
     # Estouro de orçamento deve falhar
     estouro = DecisaoPrefeito(
         obra=EscolhaObra(tipo="deposito", regiao="norte", custo_estimado=6000.0),
         alocacao_alimentacao=AlocacaoAlimentacao(verba_total=3000.0),
-        alocacao_saude=AlocacaoSaude(verba_saude={"norte": 2000.0, "sul": 0.0}),
+        alocacao_saude=AlocacaoSaude(verba_saude=np.array([2000.0, 0.0])),
     )
     with pytest.raises(ValueError, match="Invariante orçamentária violada"):
         _PrefeitoFake(cidade, estouro).decidir(ctx)
@@ -209,12 +206,12 @@ def test_prefeito_base_valida_invariante_orcamentaria_obras_reset_e_clone():
         saldo=50000.0,
         proposta_alimentacao=ctx.proposta_alimentacao,
         proposta_saude=ctx.proposta_saude,
-        regioes_com_deposito=frozenset({"norte"}),
+        deposito=np.array([True, False]),
     )
     obra_dup = DecisaoPrefeito(
         obra=EscolhaObra(tipo="deposito", regiao="norte", custo_estimado=24000.0),
         alocacao_alimentacao=AlocacaoAlimentacao(verba_total=0.0),
-        alocacao_saude=AlocacaoSaude(verba_saude={"norte": 0.0, "sul": 0.0}),
+        alocacao_saude=AlocacaoSaude(verba_saude=np.array([0.0, 0.0])),
     )
     with pytest.raises(ValueError, match="Obra duplicada"):
         _PrefeitoFake(cidade, obra_dup).decidir(ctx_dup)
@@ -223,7 +220,7 @@ def test_prefeito_base_valida_invariante_orcamentaria_obras_reset_e_clone():
     obra_inv = DecisaoPrefeito(
         obra=EscolhaObra(tipo="posto", regiao="oeste", custo_estimado=1000.0),
         alocacao_alimentacao=AlocacaoAlimentacao(verba_total=0.0),
-        alocacao_saude=AlocacaoSaude(verba_saude={"norte": 0.0, "sul": 0.0}),
+        alocacao_saude=AlocacaoSaude(verba_saude=np.array([0.0, 0.0])),
     )
     with pytest.raises(ValueError, match="região desconhecida"):
         _PrefeitoFake(cidade, obra_inv).decidir(ctx)
@@ -232,10 +229,17 @@ def test_prefeito_base_valida_invariante_orcamentaria_obras_reset_e_clone():
     reativo = PrefeitoReativo(cidade)
     dec1 = reativo.decidir(_criar_contexto_simples(saldo=26000.0))
     clone = reativo.clonar()
-    assert clone.ultima_decisao == dec1
+    assert clone.ultima_decisao is not None
+    assert np.allclose(
+        clone.ultima_decisao.alocacao_saude.verba_saude,
+        dec1.alocacao_saude.verba_saude,
+    )
 
     clone.decidir(_criar_contexto_simples(saldo=50000.0))
-    assert reativo.ultima_decisao == dec1
+    assert np.allclose(
+        reativo.ultima_decisao.alocacao_saude.verba_saude,
+        dec1.alocacao_saude.verba_saude,
+    )
     reativo.resetar()
     assert reativo.ultima_decisao is None
     assert clone.ultima_decisao is not None

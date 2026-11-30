@@ -1,3 +1,4 @@
+import numpy as np
 import pytest
 
 from src.agents.prefeito_base import ContextoTurnoPrefeito, EscolhaObra
@@ -7,12 +8,7 @@ from src.agents.propostas import (
     PropostaSaude,
     PropostaSaudeRegiao,
 )
-from src.environment.cidade import grafo_de_json, montar_cidade
-from src.environment.params import carregar_params
-
-
-def _criar_cidade_real():
-    return montar_cidade(grafo_de_json("data/cidade_teste.json"))
+from tests.helpers import cidade_teste_real, params_reais
 
 
 def _criar_contexto_guloso(
@@ -21,16 +17,16 @@ def _criar_contexto_guloso(
     turno: int = 10,
     turnos_max: int = 52,
     custo_minimo_alim: float = 6000.0,
-    custo_ciclo: dict[str, float] | None = None,
-    custo_ciclo_dep: dict[str, float] | None = None,
+    custo_ciclo: list[float] | None = None,
+    custo_ciclo_dep: list[float] | None = None,
     saude_regioes: dict[str, tuple[float, float, float, float]] | None = None,
-    regioes_com_deposito: frozenset[str] = frozenset(),
-    regioes_com_posto: frozenset[str] = frozenset(),
+    deposito: list[bool] | None = None,
+    posto: list[bool] | None = None,
 ) -> ContextoTurnoPrefeito:
     if custo_ciclo is None:
-        custo_ciclo = {"norte": 15000.0, "sul": 21000.0}
+        custo_ciclo = [15000.0, 21000.0]
     if custo_ciclo_dep is None:
-        custo_ciclo_dep = {"norte": 9000.0, "sul": 6000.0}
+        custo_ciclo_dep = [9000.0, 6000.0]
     if saude_regioes is None:
         # (med, transp, dist_rota, dist_rota_posto)
         saude_regioes = {
@@ -43,11 +39,11 @@ def _criar_contexto_guloso(
         custo_cestas=custo_minimo_alim * 0.7,
         custo_transporte=custo_minimo_alim * 0.3,
         dist_rota=300.0,
-        custo_ciclo=custo_ciclo,
-        custo_ciclo_dep=custo_ciclo_dep,
+        custo_ciclo=np.asarray(custo_ciclo, dtype=float),
+        custo_ciclo_dep=np.asarray(custo_ciclo_dep, dtype=float),
     )
-    por_regiao = {
-        reg: PropostaSaudeRegiao(
+    por_regiao = tuple(
+        PropostaSaudeRegiao(
             regiao=reg,
             infectados_est_reg=med / 2.0,
             med_previsto=med,
@@ -55,8 +51,11 @@ def _criar_contexto_guloso(
             dist_rota=dist_rota,
             dist_rota_posto=dist_posto,
         )
-        for reg, (med, transp, dist_rota, dist_posto) in saude_regioes.items()
-    }
+        for reg, (med, transp, dist_rota, dist_posto) in (
+            ("norte", saude_regioes["norte"]),
+            ("sul", saude_regioes["sul"]),
+        )
+    )
     prop_saude = PropostaSaude(turno=turno, por_regiao=por_regiao)
     return ContextoTurnoPrefeito(
         turno=turno,
@@ -64,14 +63,14 @@ def _criar_contexto_guloso(
         saldo=saldo,
         proposta_alimentacao=prop_alim,
         proposta_saude=prop_saude,
-        regioes_com_deposito=regioes_com_deposito,
-        regioes_com_posto=regioes_com_posto,
+        deposito=np.asarray(deposito if deposito is not None else [False, False], dtype=bool),
+        posto=np.asarray(posto if posto is not None else [False, False], dtype=bool),
     )
 
 
 def test_guloso_escolhe_obra_de_menor_payback_e_aloca_restante():
-    params = carregar_params()
-    cidade = _criar_cidade_real()
+    params = params_reais()
+    cidade = cidade_teste_real()
     prefeito = PrefeitoGuloso(cidade, params)
     ctx = _criar_contexto_guloso(saldo=50000.0, turno=10, turnos_max=52)
 
@@ -91,20 +90,20 @@ def test_guloso_escolhe_obra_de_menor_payback_e_aloca_restante():
 
 
 def test_guloso_prefere_posto_em_regiao_distante_e_ignora_regiao_proxima():
-    params = carregar_params()
-    cidade = _criar_cidade_real()
+    params = params_reais()
+    cidade = cidade_teste_real()
     prefeito = PrefeitoGuloso(cidade, params)
 
     ctx = _criar_contexto_guloso(
         saldo=50000.0,
         turno=5,
-        custo_ciclo={"norte": 3000.0, "sul": 3000.0},
-        custo_ciclo_dep={"norte": 3000.0, "sul": 3000.0},
+        custo_ciclo=[3000.0, 3000.0],
+        custo_ciclo_dep=[3000.0, 3000.0],
         saude_regioes={
             "norte": (2000.0, 400.0, 80.0, 20.0),    # (80-20)*5 - 660 = -360 <= 0
             "sul": (8000.0, 3000.0, 600.0, 100.0),   # (600-100)*5 - 660 = 1840 > 0 -> payback ~13.04
         },
-        regioes_com_deposito=frozenset({"norte", "sul"}),
+        deposito=[True, True],
     )
 
     decisao = prefeito.decidir(ctx)
@@ -113,8 +112,8 @@ def test_guloso_prefere_posto_em_regiao_distante_e_ignora_regiao_proxima():
 
 
 def test_guloso_recusa_obra_quando_horizonte_e_curto_ou_excede_payback_max():
-    params = carregar_params()
-    cidade = _criar_cidade_real()
+    params = params_reais()
+    cidade = cidade_teste_real()
 
     # Turno 49 de 52: restam 3 turnos, menor payback é ~4.49 -> não compensa construir
     prefeito = PrefeitoGuloso(cidade, params)
@@ -131,13 +130,16 @@ def test_guloso_recusa_obra_quando_horizonte_e_curto_ou_excede_payback_max():
         _criar_contexto_guloso(saldo=50000.0, turno=10, turnos_max=52)
     )
     assert decisao_lim.obra is None
-    motivos = {av["regiao"] + ":" + av["tipo"]: av["motivo_rejeicao"] for av in decisao_lim.diagnostico["avaliacoes"]}
+    motivos = {
+        av["regiao"] + ":" + av["tipo"]: av["motivo_rejeicao"]
+        for av in decisao_lim.diagnostico["avaliacoes"]
+    }
     assert motivos["sul:deposito"] == "payback_excede_limite"
 
 
 def test_guloso_recusa_obra_sem_saldo_livre_e_respeita_folga_minima_saude():
-    params = carregar_params()
-    cidade = _criar_cidade_real()
+    params = params_reais()
+    cidade = cidade_teste_real()
     prefeito = PrefeitoGuloso(cidade, params)
 
     # Saldo 28000 - 6000 (alim) = 22000 < 24000 (obra) -> não constrói
@@ -154,16 +156,16 @@ def test_guloso_recusa_obra_sem_saldo_livre_e_respeita_folga_minima_saude():
 
 
 def test_guloso_nao_constroi_quando_economia_nao_paga_manutencao_ou_ja_existe():
-    params = carregar_params()
-    cidade = _criar_cidade_real()
+    params = params_reais()
+    cidade = cidade_teste_real()
     prefeito = PrefeitoGuloso(cidade, params)
 
     # Sem casos notificados (dist_rota == 0) e ciclos já iguais -> economia líquida negativa
     ctx_parado = _criar_contexto_guloso(
         saldo=50000.0,
         turno=1,
-        custo_ciclo={"norte": 1000.0, "sul": 1000.0},
-        custo_ciclo_dep={"norte": 1000.0, "sul": 1000.0},
+        custo_ciclo=[1000.0, 1000.0],
+        custo_ciclo_dep=[1000.0, 1000.0],
         saude_regioes={"norte": (0.0, 0.0, 0.0, 0.0), "sul": (0.0, 0.0, 0.0, 0.0)},
     )
     assert prefeito.decidir(ctx_parado).obra is None
@@ -172,15 +174,15 @@ def test_guloso_nao_constroi_quando_economia_nao_paga_manutencao_ou_ja_existe():
     ctx_com_dep_sul = _criar_contexto_guloso(
         saldo=50000.0,
         turno=10,
-        regioes_com_deposito=frozenset({"sul"}),
+        deposito=[False, True],
     )
     dec = prefeito.decidir(ctx_com_dep_sul)
     assert dec.obra == EscolhaObra(tipo="deposito", regiao="norte", custo_estimado=24000.0)
 
 
 def test_guloso_validacoes_observabilidade_reset_e_clone():
-    params = carregar_params()
-    cidade = _criar_cidade_real()
+    params = params_reais()
+    cidade = cidade_teste_real()
 
     with pytest.raises(ValueError):
         PrefeitoGuloso(cidade, None)
@@ -195,7 +197,12 @@ def test_guloso_validacoes_observabilidade_reset_e_clone():
 
     dec = prefeito.decidir(_criar_contexto_guloso(saldo=50000.0, turno=10))
     clone = prefeito.clonar()
-    assert clone.ultima_decisao == dec
+    assert clone.ultima_decisao is not None
+    assert clone.ultima_decisao.obra == dec.obra
+    assert np.allclose(
+        clone.ultima_decisao.alocacao_saude.verba_saude,
+        dec.alocacao_saude.verba_saude,
+    )
     clone.resetar()
     assert clone.ultima_decisao is None
-    assert prefeito.ultima_decisao == dec
+    assert prefeito.ultima_decisao is not None

@@ -32,7 +32,7 @@ class RegressorContagio:
     """Estimador online dos parâmetros ocultos da epidemia sob observabilidade parcial.
 
     Modela a fração esperada de novos casos por bairro como:
-        lambda_i = beta0 * (1 + c * f_i) * (I_i / N_i + alpha * (A @ (I / N))_i)
+        lambda_i = beta0 * (1 + c * f_i) * (I_i / N_i + alpha * (A @ I)_i / N_i)
 
     Mantém estatísticas suficientes exponencialmente ponderadas em O(1) por turno
     e usa esquecimento adaptativo quando detecta mudança brusca de regime (ex.: troca de beta0).
@@ -161,8 +161,9 @@ class RegressorContagio:
         self, I: np.ndarray, pop: np.ndarray, fome: np.ndarray
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         pop_segura = np.where(pop > _EPS, pop, 1.0)
-        p = np.where(pop > _EPS, np.clip(I, 0.0, pop) / pop_segura, 0.0)
-        v = self.A @ p
+        I_clip = np.where(pop > _EPS, np.clip(I, 0.0, pop), 0.0)
+        p = np.where(pop > _EPS, I_clip / pop_segura, 0.0)
+        v = np.where(pop > _EPS, (self.A @ I_clip) / pop_segura, 0.0)
         f = np.clip(fome, 0.0, 1.0)
         return p, v, f
 

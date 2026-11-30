@@ -17,7 +17,7 @@ class PrefeitoReativo(PrefeitoBase):
 
         aloc_alimentacao = AlocacaoAlimentacao(
             verba_total=verba_alimentacao,
-            reserva_regional={},
+            reserva_regional=None,
         )
 
         folga = max(0.0, saldo - verba_alimentacao)

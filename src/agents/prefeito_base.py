@@ -7,13 +7,10 @@ from dataclasses import dataclass, field, is_dataclass
 from types import SimpleNamespace
 from typing import Any, Self
 
+import numpy as np
+
 from src.environment.cidade import Cidade
-from src.environment.instalacoes import (
-    TIPOS_INSTALACAO,
-    TipoInstalacao,
-    regioes_com_deposito,
-    regioes_com_posto,
-)
+from src.environment.instalacoes import TIPOS_INSTALACAO, TipoInstalacao
 from src.environment.state import CityState
 
 from .propostas import (
@@ -29,6 +26,18 @@ PARAMETROS_OCULTOS_DOENCA: frozenset[str] = frozenset(
 )
 
 _TOL = 1e-9
+
+
+def _bool_vazio() -> np.ndarray:
+    return np.zeros(0, dtype=bool)
+
+
+def _float_vazio() -> np.ndarray:
+    return np.zeros(0, dtype=float)
+
+
+def _int_vazio() -> np.ndarray:
+    return np.zeros(0, dtype=int)
 
 
 def _filtrar_params_publicos(params: Any) -> SimpleNamespace | None:
@@ -76,7 +85,7 @@ class EscolhaObra:
 
 @dataclass(frozen=True)
 class ContextoTurnoPrefeito:
-    """Visão pública do turno entregue ao prefeito no Passo 4.
+    """Visão pública do turno entregue ao prefeito no Passo 4 (arrays na ordem de cidade.ids/regioes).
 
     `state_real` e `params_reais` permanecem `None` para Reativo, Guloso e Nível 3,
     sendo preenchidos exclusivamente quando se executa o Prefeito Oráculo.
@@ -87,12 +96,12 @@ class ContextoTurnoPrefeito:
     saldo: float
     proposta_alimentacao: PropostaAlimentacao
     proposta_saude: PropostaSaude
-    regioes_com_deposito: frozenset[str] = field(default_factory=frozenset)
-    regioes_com_posto: frozenset[str] = field(default_factory=frozenset)
-    fome: dict[str, float] = field(default_factory=dict)
-    seguranca: dict[str, int] = field(default_factory=dict)
-    notificados: dict[str, float] = field(default_factory=dict)
-    doses_aplicadas_anterior: dict[str, float] | None = None
+    deposito: np.ndarray = field(default_factory=_bool_vazio)
+    posto: np.ndarray = field(default_factory=_bool_vazio)
+    fome: np.ndarray = field(default_factory=_float_vazio)
+    seguranca: np.ndarray = field(default_factory=_int_vazio)
+    notificados: np.ndarray = field(default_factory=_float_vazio)
+    doses_aplicadas_anterior: np.ndarray | None = None
     state_real: CityState | None = None
     params_reais: Any = None
 
@@ -103,6 +112,18 @@ class ContextoTurnoPrefeito:
             raise ValueError(f"turnos_max deve ser >= 1, recebeu {self.turnos_max}")
         if self.saldo < -_TOL:
             raise ValueError(f"saldo não pode ser negativo: {self.saldo}")
+
+        object.__setattr__(self, "deposito", np.asarray(self.deposito, dtype=bool))
+        object.__setattr__(self, "posto", np.asarray(self.posto, dtype=bool))
+        object.__setattr__(self, "fome", np.asarray(self.fome, dtype=float))
+        object.__setattr__(self, "seguranca", np.asarray(self.seguranca, dtype=int))
+        object.__setattr__(self, "notificados", np.asarray(self.notificados, dtype=float))
+        if self.doses_aplicadas_anterior is not None:
+            object.__setattr__(
+                self,
+                "doses_aplicadas_anterior",
+                np.asarray(self.doses_aplicadas_anterior, dtype=float),
+            )
 
 
 @dataclass(frozen=True)
@@ -133,25 +154,34 @@ def criar_contexto_turno(
     proposta_alimentacao: PropostaAlimentacao,
     proposta_saude: PropostaSaude,
     *,
-    doses_aplicadas_anterior: dict[str, float] | None = None,
+    doses_aplicadas_anterior: np.ndarray | None = None,
     incluir_estado_real: bool = False,
 ) -> ContextoTurnoPrefeito:
     """Monta `ContextoTurnoPrefeito` a partir do estado e propostas do turno."""
+    if state.fome.shape != (cidade.n,):
+        raise ValueError(
+            f"state.fome deve ter shape ({cidade.n},), recebeu {state.fome.shape}"
+        )
+    if state.deposito.shape != (len(cidade.regioes),):
+        raise ValueError(
+            f"state.deposito deve ter shape ({len(cidade.regioes)},), recebeu {state.deposito.shape}"
+        )
+
     return ContextoTurnoPrefeito(
         turno=int(state.turno),
         turnos_max=int(state.params.turnos_max),
         saldo=float(state.saldo),
         proposta_alimentacao=proposta_alimentacao,
         proposta_saude=proposta_saude,
-        regioes_com_deposito=regioes_com_deposito(state, cidade),
-        regioes_com_posto=regioes_com_posto(state, cidade),
-        fome={b: float(state.fome[i]) for i, b in enumerate(cidade.ids)},
-        seguranca={b: int(state.seguranca[i]) for i, b in enumerate(cidade.ids)},
-        notificados={b: float(state.notificados[i]) for i, b in enumerate(cidade.ids)},
+        deposito=state.deposito.copy(),
+        posto=state.posto.copy(),
+        fome=state.fome.copy(),
+        seguranca=state.seguranca.copy(),
+        notificados=state.notificados.copy(),
         doses_aplicadas_anterior=(
             None
             if doses_aplicadas_anterior is None
-            else dict(doses_aplicadas_anterior)
+            else np.asarray(doses_aplicadas_anterior, dtype=float).copy()
         ),
         state_real=state if incluir_estado_real else None,
         params_reais=state.params if incluir_estado_real else None,
@@ -159,26 +189,29 @@ def criar_contexto_turno(
 
 
 def alocar_saude_proporcional(
-    cidade: Cidade, pedidos: dict[str, float], verba_disponivel: float
+    cidade: Cidade, pedidos: np.ndarray, verba_disponivel: float
 ) -> AlocacaoSaude:
-    """Divide `verba_disponivel` entre regiões proporcionalmente aos pedidos."""
+    """Divide `verba_disponivel` entre regiões proporcionalmente ao array `pedidos`."""
+    n_regioes = len(cidade.regioes)
     verba = max(0.0, float(verba_disponivel))
-    regioes = [str(r) for r in cidade.regioes]
-    pedidos_limpos = {r: max(0.0, float(pedidos.get(r, 0.0))) for r in regioes}
-    total_pedido = sum(pedidos_limpos.values())
+    pedidos_arr = np.maximum(0.0, np.asarray(pedidos, dtype=float))
+    if pedidos_arr.shape != (n_regioes,):
+        raise ValueError(
+            f"pedidos deve ter shape ({n_regioes},), recebeu {pedidos_arr.shape}"
+        )
 
+    total_pedido = float(pedidos_arr.sum())
     if verba <= _TOL or total_pedido <= _TOL:
-        return AlocacaoSaude(verba_saude={r: 0.0 for r in regioes})
+        return AlocacaoSaude(verba_saude=np.zeros(n_regioes, dtype=float))
 
     if verba >= total_pedido:
-        return AlocacaoSaude(verba_saude=pedidos_limpos)
+        return AlocacaoSaude(verba_saude=pedidos_arr.copy())
 
-    fator = verba / total_pedido
-    verba_saude = {r: pedidos_limpos[r] * fator for r in regioes}
-    excesso = sum(verba_saude.values()) - verba
+    verba_saude = pedidos_arr * (verba / total_pedido)
+    excesso = float(verba_saude.sum()) - verba
     if excesso > 0.0:
-        maior_regiao = max(regioes, key=lambda r: verba_saude[r])
-        verba_saude[maior_regiao] = max(0.0, verba_saude[maior_regiao] - excesso)
+        maior_idx = int(np.argmax(verba_saude))
+        verba_saude[maior_idx] = max(0.0, float(verba_saude[maior_idx]) - excesso)
     return AlocacaoSaude(verba_saude=verba_saude)
 
 
@@ -205,38 +238,48 @@ class PrefeitoBase(ABC):
         raise KeyError(f"Parâmetro público ausente: {nome!r}")
 
     def alocar_saude_proporcional(
-        self, pedidos: dict[str, float], verba_disponivel: float
+        self, pedidos: np.ndarray, verba_disponivel: float
     ) -> AlocacaoSaude:
-        """Divide `verba_disponivel` entre regiões proporcionalmente aos pedidos."""
+        """Divide `verba_disponivel` entre regiões proporcionalmente ao array `pedidos`."""
         return alocar_saude_proporcional(self.cidade, pedidos, verba_disponivel)
 
     def _validar_decisao(
         self, contexto: ContextoTurnoPrefeito, decisao: DecisaoPrefeito
     ) -> None:
+        n_regioes = len(self.cidade.regioes)
+
         if decisao.obra is not None:
-            regioes_validas = set(self.cidade.regioes)
-            if decisao.obra.regiao not in regioes_validas:
+            if decisao.obra.regiao not in self.cidade.regioes:
                 raise ValueError(
                     f"Obra apontou região desconhecida: {decisao.obra.regiao!r}"
                 )
+            idx_reg = self.cidade.regioes.index(decisao.obra.regiao)
             existentes = (
-                contexto.regioes_com_deposito
+                contexto.deposito
                 if decisao.obra.tipo == "deposito"
-                else contexto.regioes_com_posto
+                else contexto.posto
             )
-            if decisao.obra.regiao in existentes:
-                raise ValueError(
-                    f"Obra duplicada: região {decisao.obra.regiao!r} já possui "
-                    f"{decisao.obra.tipo}."
-                )
+            if existentes.size > 0:
+                if existentes.shape != (n_regioes,):
+                    raise ValueError(
+                        f"Vetor de instalações deve ter shape ({n_regioes},), recebeu {existentes.shape}"
+                    )
+                if bool(existentes[idx_reg]):
+                    raise ValueError(
+                        f"Obra duplicada: região {decisao.obra.regiao!r} já possui "
+                        f"{decisao.obra.tipo}."
+                    )
 
-        regioes_conhecidas = set(self.cidade.regioes)
-        for reg in decisao.alocacao_saude.verba_saude:
-            if reg not in regioes_conhecidas:
-                raise ValueError(f"Região desconhecida em alocacao_saude: {reg!r}")
-        for reg in decisao.alocacao_alimentacao.reserva_regional:
-            if reg not in regioes_conhecidas:
-                raise ValueError(f"Região desconhecida em reserva_regional: {reg!r}")
+        if decisao.alocacao_saude.verba_saude.shape != (n_regioes,):
+            raise ValueError(
+                f"verba_saude deve ter shape ({n_regioes},), recebeu "
+                f"{decisao.alocacao_saude.verba_saude.shape}"
+            )
+        reserva = decisao.alocacao_alimentacao.reserva_regional
+        if reserva is not None and reserva.shape != (n_regioes,):
+            raise ValueError(
+                f"reserva_regional deve ter shape ({n_regioes},), recebeu {reserva.shape}"
+            )
 
         gasto_total = decisao.gasto_planejado_total
         saldo = max(0.0, float(contexto.saldo))

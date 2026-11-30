@@ -2,7 +2,10 @@ import numpy as np
 import pytest
 
 from src.algorithms.regressao import RegressorContagio, ResultadoRegressao
+from src.environment.saude import passo_saude
+from src.environment.state import estado_inicial
 from src.utils import criar_rng
+from tests.helpers import cidade_teste_real, params_reais
 
 
 def _criar_cidade_sintetica(seed: int = 7, n_bairros: int = 10):
@@ -51,7 +54,7 @@ def _simular_episodio_sintetico(
         )
 
         p = I / pop
-        v = A @ p
+        v = (A @ I) / pop
         lambdas = beta0 * (1.0 + c_real * fome) * (p + alpha_real * v)
         if saturacao_exponencial:
             fracao = 1.0 - np.exp(-np.maximum(0.0, lambdas))
@@ -353,3 +356,38 @@ def test_validacao_de_entradas_resetar_e_clonar():
     reg.resetar()
     assert reg.parametros_estimados == (0.2, 0.5, 0.1)
     assert reg.historico == ()
+
+
+def test_regressao_alinhada_com_passo_saude_real():
+    cidade = cidade_teste_real()
+    params = params_reais(beta0=0.22, acoplamento_fome=1.15, contagio_vizinhos=0.14)
+    rng = criar_rng(17)
+    estado = estado_inicial(cidade, params, rng)
+    estado.I = np.array([250.0, 120.0, 80.0])
+    estado.S = cidade.pop - estado.I
+
+    reg = RegressorContagio(
+        cidade.A,
+        beta0_inicial=0.45,
+        acoplamento_fome_inicial=0.2,
+        contagio_vizinhos_inicial=0.0,
+    )
+
+    for t in range(1, 20):
+        estado.fome = np.clip(
+            rng.uniform(0.05, 0.55, size=cidade.n) + 0.05 * np.sin(t + np.arange(cidade.n)),
+            0.0,
+            1.0,
+        )
+        S_antes = estado.S.copy()
+        I_antes = estado.I.copy()
+        fome_antes = estado.fome.copy()
+        doses = 0.2 * I_antes
+        novos, _ = passo_saude(estado, cidade, doses)
+        res = reg.atualizar(S_antes, I_antes, cidade.pop, fome_antes, novos)
+
+    assert res.beta0 == pytest.approx(params.beta0, abs=0.01)
+    assert res.acoplamento_fome == pytest.approx(params.acoplamento_fome, abs=0.05)
+    assert res.contagio_vizinhos == pytest.approx(params.contagio_vizinhos, abs=0.02)
+    assert res.erro_mae < 0.05
+    assert res.erro_relativo_global < 1e-3

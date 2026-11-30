@@ -4,6 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+import numpy as np
+
 from src.environment.cidade import Cidade
 from src.environment.instalacoes import (
     TIPOS_INSTALACAO,
@@ -66,22 +68,31 @@ class PrefeitoGuloso(PrefeitoBase):
         self.folga_minima_saude: float = float(folga_minima_saude)
 
     def _economia_bruta_deposito(
-        self, contexto: ContextoTurnoPrefeito, regiao: str
+        self, contexto: ContextoTurnoPrefeito, idx_reg: int
     ) -> float:
         t_seg = max(1.0, self._param_publico("duracao_seguranca"))
         t_seg_dep = max(1.0, self._param_publico("duracao_seguranca_dep"))
         prop_alim = contexto.proposta_alimentacao
-        custo_atual = float(prop_alim.custo_ciclo.get(regiao, 0.0))
-        custo_dep = float(prop_alim.custo_ciclo_dep.get(regiao, custo_atual))
+        custo_atual = (
+            float(prop_alim.custo_ciclo[idx_reg])
+            if idx_reg < prop_alim.custo_ciclo.size
+            else 0.0
+        )
+        custo_dep = (
+            float(prop_alim.custo_ciclo_dep[idx_reg])
+            if idx_reg < prop_alim.custo_ciclo_dep.size
+            else custo_atual
+        )
         return max(0.0, (custo_atual / t_seg) - (custo_dep / t_seg_dep))
 
     def _economia_bruta_posto(
-        self, contexto: ContextoTurnoPrefeito, regiao: str
+        self, contexto: ContextoTurnoPrefeito, idx_reg: int
     ) -> float:
         custo_km = max(0.0, self._param_publico("custo_km"))
-        prop_reg = contexto.proposta_saude.por_regiao.get(regiao)
-        if prop_reg is None:
+        por_regiao = contexto.proposta_saude.por_regiao
+        if idx_reg >= len(por_regiao):
             return 0.0
+        prop_reg = por_regiao[idx_reg]
         reducao_dist = max(0.0, float(prop_reg.dist_rota) - float(prop_reg.dist_rota_posto))
         return reducao_dist * custo_km
 
@@ -89,23 +100,24 @@ class PrefeitoGuloso(PrefeitoBase):
         self,
         contexto: ContextoTurnoPrefeito,
         tipo: TipoInstalacao,
-        regiao: str,
+        idx_reg: int,
+        nome_reg: str,
         orcamento_obra: float,
         turnos_restantes: int,
     ) -> AvaliacaoObra:
-        custo_obra = custo_construcao(self.cidade, self.params_publicos, tipo, regiao)
-        manut = custo_manutencao_regiao(self.cidade, self.params_publicos, tipo, regiao)
+        custo_obra = custo_construcao(self.cidade, self.params_publicos, tipo, idx_reg)
+        manut = custo_manutencao_regiao(self.cidade, self.params_publicos, tipo, idx_reg)
         calculadores = {
             "deposito": self._economia_bruta_deposito,
             "posto": self._economia_bruta_posto,
         }
-        eco_bruta = calculadores[tipo](contexto, regiao)
+        eco_bruta = calculadores[tipo](contexto, idx_reg)
         eco_liq = eco_bruta - manut
 
         if eco_liq <= _TOL:
             return AvaliacaoObra(
                 tipo=tipo,
-                regiao=regiao,
+                regiao=nome_reg,
                 custo_obra=custo_obra,
                 economia_bruta_turno=eco_bruta,
                 manutencao_turno=manut,
@@ -126,7 +138,7 @@ class PrefeitoGuloso(PrefeitoBase):
 
         return AvaliacaoObra(
             tipo=tipo,
-            regiao=regiao,
+            regiao=nome_reg,
             custo_obra=custo_obra,
             economia_bruta_turno=eco_bruta,
             manutencao_turno=manut,
@@ -143,22 +155,31 @@ class PrefeitoGuloso(PrefeitoBase):
         turnos_restantes: int,
     ) -> list[AvaliacaoObra]:
         """Avalia todas as instalações ainda não construídas por região."""
-        existentes_por_tipo = {
-            "deposito": contexto.regioes_com_deposito,
-            "posto": contexto.regioes_com_posto,
-        }
+        n_regioes = len(self.cidade.regioes)
+        dep = (
+            contexto.deposito
+            if contexto.deposito.size == n_regioes
+            else np.zeros(n_regioes, dtype=bool)
+        )
+        posto = (
+            contexto.posto
+            if contexto.posto.size == n_regioes
+            else np.zeros(n_regioes, dtype=bool)
+        )
+        existentes_por_tipo = {"deposito": dep, "posto": posto}
+
         avaliacoes: list[AvaliacaoObra] = []
         for tipo in TIPOS_INSTALACAO:
             existentes = existentes_por_tipo[tipo]
-            for regiao in self.cidade.regioes:
-                nome_reg = str(regiao)
-                if nome_reg in existentes:
+            for idx_reg, regiao in enumerate(self.cidade.regioes):
+                if bool(existentes[idx_reg]):
                     continue
                 avaliacoes.append(
                     self._avaliar_candidata(
                         contexto,
                         tipo,
-                        nome_reg,
+                        idx_reg,
+                        str(regiao),
                         orcamento_obra,
                         turnos_restantes,
                     )
@@ -217,7 +238,7 @@ class PrefeitoGuloso(PrefeitoBase):
             obra=obra,
             alocacao_alimentacao=AlocacaoAlimentacao(
                 verba_total=verba_alimentacao,
-                reserva_regional={},
+                reserva_regional=None,
             ),
             alocacao_saude=aloc_saude,
             diagnostico={
