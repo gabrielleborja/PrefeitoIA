@@ -1,7 +1,6 @@
 import numpy as np
 import pytest
 
-from src.environment.cidade import grafo_de_json, montar_cidade
 from src.environment.fome import seguranca_vigente
 from src.environment.instalacoes import (
     ResultadoConstrucao,
@@ -19,14 +18,14 @@ from src.environment.instalacoes import (
     regioes_com_deposito,
     regioes_com_posto,
 )
-from src.environment.params import carregar_params
 from src.environment.state import estado_inicial
 from src.utils import criar_rng
+from tests.helpers import cidade_teste_real, params_reais
 
 
 def _carregar_cenario_teste(seed: int = 42):
-    params = carregar_params()
-    cidade = montar_cidade(grafo_de_json("data/cidade_teste.json"))
+    params = params_reais()
+    cidade = cidade_teste_real()
     state = estado_inicial(cidade, params, criar_rng(seed))
     return params, cidade, state
 
