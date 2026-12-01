@@ -14,8 +14,9 @@ from src.agents.prefeito_nivel3 import (
 )
 from src.agents.prefeito_reativo import PrefeitoReativo
 from src.environment.cidade import montar_cidade
-from src.environment.fome import aplicar_entregas, fome_media, passo_fome
-from src.environment.instalacoes import construir_instalacao, custo_manutencao_turno
+from src.environment.economia import passo_economia
+from src.environment.fome import aplicar_entregas, passo_fome
+from src.environment.instalacoes import construir_instalacao
 from src.environment.notificacao import calcular_p_notif, notificar, observacao_saude
 from src.environment.saude import passo_saude
 from src.environment.state import estado_inicial
@@ -121,42 +122,34 @@ def _simular_episodio_nivel3(
                 debitar_saldo=True,
             )
 
-        manut = custo_manutencao_turno(state, cidade)
         res_alim = sec_alim.executar(decisao.alocacao_alimentacao)
         res_saude = sec_saude.executar(decisao.alocacao_saude)
 
         aplicar_entregas(state, cidade, res_alim.cestas)
         passo_fome(state, cidade)
-        f_media = fome_media(state, cidade)
 
         novos, doses_ef = passo_saude(state, cidade, res_saude.doses)
         notificar(state, cidade, novos)
         doses_ant = doses_ef
 
         p_atual = state.params
-        i_total = float(state.I.sum())
-        caos = float(
-            np.clip(
-                p_atual.peso_fome * (f_media / max(p_atual.fome_max, 1e-6))
-                + p_atual.peso_saude * (i_total / max(p_atual.infectados_max, 1.0)),
-                0.0,
-                1.0,
-            )
-        )
-        arrecadacao = p_atual.arrecadacao_base * (1.0 - caos)
-        state.saldo = max(
-            0.0,
-            state.saldo
-            - res_alim.gasto_total
-            - res_saude.gasto_total
-            - manut
-            + arrecadacao,
+        economia = passo_economia(
+            state,
+            cidade,
+            gasto_alimentacao=res_alim.gasto_total,
+            gasto_saude=res_saude.gasto_total,
         )
         state.turno += 1
 
+        f_media = economia.fome_media
+        i_total = economia.infectados_reais
         fomes.append(f_media)
         infectados.append(i_total)
-        if f_media > p_atual.fome_max + 1e-9 or i_total >= p_atual.infectados_max:
+        if (
+            f_media > p_atual.fome_max + 1e-9
+            or i_total >= p_atual.infectados_max
+            or state.saldo < 0
+        ):
             derrota = True
             break
 

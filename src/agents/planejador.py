@@ -5,10 +5,10 @@ from typing import Any, Literal, Self
 import numpy as np
 
 from src.environment.cidade import Cidade
-from src.environment.fome import aplicar_entregas, fome_media, passo_fome
+from src.environment.economia import ResultadoEconomia, passo_economia
+from src.environment.fome import aplicar_entregas, passo_fome
 from src.environment.instalacoes import (
     construir_instalacao,
-    custo_manutencao_turno,
     opcoes_construcao_disponiveis,
 )
 from src.environment.notificacao import notificar, observacao_saude
@@ -62,6 +62,7 @@ class ResultadoPassoSimulacao:
     resultado_alimentacao: ResultadoExecucaoAlimentacao | None = None
     resultado_saude: ResultadoExecucaoSaude | None = None
     doses_efetivas: np.ndarray | None = None
+    economia: ResultadoEconomia | None = None
 
 
 @dataclass(frozen=True)
@@ -155,7 +156,6 @@ def _executar_passo_em_clone(
 
     if obra is not None:
         construir_instalacao(estado, cidade, obra.tipo, obra.regiao, debitar_saldo=True)
-    manutencao = custo_manutencao_turno(estado, cidade)
 
     if sec_alim_c is None:
         sec_alim_c = SecretarioAlimentacao(cidade, p)
@@ -173,41 +173,50 @@ def _executar_passo_em_clone(
 
     aplicar_entregas(estado, cidade, np.asarray(res_alim.cestas, dtype=float))
     passo_fome(estado, cidade)
-    f_media = fome_media(estado, cidade)
 
     novos, doses_ef = passo_saude(estado, cidade, np.asarray(res_saude.doses, dtype=float))
     notificar(estado, cidade, novos)
 
-    i_total = float(estado.I.sum())
-    taxa_fome = f_media / max(float(p.fome_max), 1e-6)
-    taxa_doenca = i_total / max(float(p.infectados_max), 1.0)
-    caos = float(np.clip(float(p.peso_fome) * taxa_fome + float(p.peso_saude) * taxa_doenca, 0.0, 1.0))
-    arrecadacao = float(p.arrecadacao_base) * (1.0 - caos)
-    estado.saldo = max(
-        0.0,
-        float(estado.saldo) - float(res_alim.gasto_total) - float(res_saude.gasto_total) - manutencao + arrecadacao,
+    economia = passo_economia(
+        estado,
+        cidade,
+        gasto_alimentacao=res_alim.gasto_total,
+        gasto_saude=res_saude.gasto_total,
     )
     estado.turno += 1
 
+    f_media = economia.fome_media
+    i_total = economia.infectados_reais
     derrota_fome = f_media > float(p.fome_max) + _TOL
     derrota_doenca = i_total >= float(p.infectados_max)
-    derrota = derrota_fome or derrota_doenca
+    derrota_saldo = economia.saldo_final < 0.0
+    derrota = derrota_fome or derrota_doenca or derrota_saldo
     vitoria = (not derrota) and (estado.turno >= int(p.turnos_max))
 
-    motivo = "fome" if derrota_fome else "infectados" if derrota_doenca else "vitoria" if vitoria else None
+    if derrota_fome:
+        motivo = "fome"
+    elif derrota_doenca:
+        motivo = "infectados"
+    elif derrota_saldo:
+        motivo = "saldo"
+    elif vitoria:
+        motivo = "vitoria"
+    else:
+        motivo = None
 
     return ResultadoPassoSimulacao(
         state=estado,
         fome_media=f_media,
         infectados_totais=i_total,
-        caos=caos,
-        saldo_final=float(estado.saldo),
+        caos=economia.caos,
+        saldo_final=economia.saldo_final,
         derrota=derrota,
         vitoria=vitoria,
         motivo_termino=motivo,
         resultado_alimentacao=res_alim,
         resultado_saude=res_saude,
         doses_efetivas=doses_ef.copy(),
+        economia=economia,
     )
 
 
