@@ -1,6 +1,3 @@
-# prefeito guloso: avalia economia operacional por obra e decide pelo menor payback
-from __future__ import annotations
-
 from dataclasses import dataclass
 from typing import Any
 
@@ -27,8 +24,6 @@ _TOL = 1e-9
 
 @dataclass(frozen=True)
 class AvaliacaoObra:
-    """Resultado da análise econômica de uma obra candidata no turno."""
-
     tipo: TipoInstalacao
     regiao: str
     custo_obra: float
@@ -41,9 +36,9 @@ class AvaliacaoObra:
 
 
 class PrefeitoGuloso(PrefeitoBase):
-    """Heurística míope que escolhe obras pelo menor payback operacional."""
+    """Heurística de curto prazo que escolhe obras pelo menor payback operacional."""
 
-    nome: str = "guloso"
+    nome = "guloso"
 
     def __init__(
         self,
@@ -54,47 +49,29 @@ class PrefeitoGuloso(PrefeitoBase):
         folga_minima_saude: float = 0.0,
     ) -> None:
         if params is None:
-            raise ValueError("PrefeitoGuloso requer `params` para calcular custos e duração.")
+            raise ValueError("PrefeitoGuloso requer `params`.")
         if payback_max is not None and payback_max <= 0.0:
             raise ValueError(f"payback_max deve ser > 0, recebeu {payback_max}")
         if folga_minima_saude < 0.0:
-            raise ValueError(
-                f"folga_minima_saude não pode ser negativa: {folga_minima_saude}"
-            )
+            raise ValueError(f"folga_minima_saude negativa: {folga_minima_saude}")
         super().__init__(cidade, params)
-        self.payback_max: float | None = (
-            None if payback_max is None else float(payback_max)
-        )
-        self.folga_minima_saude: float = float(folga_minima_saude)
+        self.payback_max = None if payback_max is None else float(payback_max)
+        self.folga_minima_saude = float(folga_minima_saude)
 
-    def _economia_bruta_deposito(
-        self, contexto: ContextoTurnoPrefeito, idx_reg: int
-    ) -> float:
+    def _economia_bruta_deposito(self, contexto: ContextoTurnoPrefeito, idx_reg: int) -> float:
         t_seg = max(1.0, self._param_publico("duracao_seguranca"))
         t_seg_dep = max(1.0, self._param_publico("duracao_seguranca_dep"))
-        prop_alim = contexto.proposta_alimentacao
-        custo_atual = (
-            float(prop_alim.custo_ciclo[idx_reg])
-            if idx_reg < prop_alim.custo_ciclo.size
-            else 0.0
-        )
-        custo_dep = (
-            float(prop_alim.custo_ciclo_dep[idx_reg])
-            if idx_reg < prop_alim.custo_ciclo_dep.size
-            else custo_atual
-        )
+        prop = contexto.proposta_alimentacao
+        custo_atual = float(prop.custo_ciclo[idx_reg]) if idx_reg < prop.custo_ciclo.size else 0.0
+        custo_dep = float(prop.custo_ciclo_dep[idx_reg]) if idx_reg < prop.custo_ciclo_dep.size else custo_atual
         return max(0.0, (custo_atual / t_seg) - (custo_dep / t_seg_dep))
 
-    def _economia_bruta_posto(
-        self, contexto: ContextoTurnoPrefeito, idx_reg: int
-    ) -> float:
+    def _economia_bruta_posto(self, contexto: ContextoTurnoPrefeito, idx_reg: int) -> float:
         custo_km = max(0.0, self._param_publico("custo_km"))
-        por_regiao = contexto.proposta_saude.por_regiao
-        if idx_reg >= len(por_regiao):
+        if idx_reg >= len(contexto.proposta_saude.por_regiao):
             return 0.0
-        prop_reg = por_regiao[idx_reg]
-        reducao_dist = max(0.0, float(prop_reg.dist_rota) - float(prop_reg.dist_rota_posto))
-        return reducao_dist * custo_km
+        prop_reg = contexto.proposta_saude.por_regiao[idx_reg]
+        return max(0.0, float(prop_reg.dist_rota) - float(prop_reg.dist_rota_posto)) * custo_km
 
     def _avaliar_candidata(
         self,
@@ -107,11 +84,11 @@ class PrefeitoGuloso(PrefeitoBase):
     ) -> AvaliacaoObra:
         custo_obra = custo_construcao(self.cidade, self.params_publicos, tipo, idx_reg)
         manut = custo_manutencao_regiao(self.cidade, self.params_publicos, tipo, idx_reg)
-        calculadores = {
-            "deposito": self._economia_bruta_deposito,
-            "posto": self._economia_bruta_posto,
-        }
-        eco_bruta = calculadores[tipo](contexto, idx_reg)
+        eco_bruta = (
+            self._economia_bruta_deposito(contexto, idx_reg)
+            if tipo == "deposito"
+            else self._economia_bruta_posto(contexto, idx_reg)
+        )
         eco_liq = eco_bruta - manut
 
         if eco_liq <= _TOL:
@@ -128,7 +105,7 @@ class PrefeitoGuloso(PrefeitoBase):
             )
 
         payback = custo_obra / eco_liq
-        motivo: str | None = None
+        motivo = None
         if custo_obra > orcamento_obra + _TOL:
             motivo = "saldo_insuficiente"
         elif payback > turnos_restantes + _TOL:
@@ -154,43 +131,27 @@ class PrefeitoGuloso(PrefeitoBase):
         orcamento_obra: float,
         turnos_restantes: int,
     ) -> list[AvaliacaoObra]:
-        """Avalia todas as instalações ainda não construídas por região."""
         n_regioes = len(self.cidade.regioes)
-        dep = (
-            contexto.deposito
-            if contexto.deposito.size == n_regioes
-            else np.zeros(n_regioes, dtype=bool)
-        )
-        posto = (
-            contexto.posto
-            if contexto.posto.size == n_regioes
-            else np.zeros(n_regioes, dtype=bool)
-        )
-        existentes_por_tipo = {"deposito": dep, "posto": posto}
+        dep = contexto.deposito if contexto.deposito.size == n_regioes else np.zeros(n_regioes, dtype=bool)
+        posto = contexto.posto if contexto.posto.size == n_regioes else np.zeros(n_regioes, dtype=bool)
+        existentes = {"deposito": dep, "posto": posto}
 
         avaliacoes: list[AvaliacaoObra] = []
         for tipo in TIPOS_INSTALACAO:
-            existentes = existentes_por_tipo[tipo]
             for idx_reg, regiao in enumerate(self.cidade.regioes):
-                if bool(existentes[idx_reg]):
+                if existentes[tipo][idx_reg]:
                     continue
                 avaliacoes.append(
                     self._avaliar_candidata(
-                        contexto,
-                        tipo,
-                        idx_reg,
-                        str(regiao),
-                        orcamento_obra,
-                        turnos_restantes,
+                        contexto, tipo, idx_reg, str(regiao), orcamento_obra, turnos_restantes
                     )
                 )
         return avaliacoes
 
     def _decidir(self, contexto: ContextoTurnoPrefeito) -> DecisaoPrefeito:
         saldo = max(0.0, float(contexto.saldo))
-        minimo_alimentacao = max(0.0, float(contexto.proposta_alimentacao.custo_minimo))
-        verba_alimentacao = min(saldo, minimo_alimentacao)
-        folga_apos_fome = max(0.0, saldo - verba_alimentacao)
+        verba_alim = min(saldo, max(0.0, float(contexto.proposta_alimentacao.custo_minimo)))
+        folga_apos_fome = max(0.0, saldo - verba_alim)
 
         reserva_saude = min(
             folga_apos_fome,
@@ -199,70 +160,45 @@ class PrefeitoGuloso(PrefeitoBase):
         orcamento_obra = max(0.0, folga_apos_fome - reserva_saude)
         turnos_restantes = max(0, int(contexto.turnos_max) - int(contexto.turno))
 
-        avaliacoes = self.avaliar_obras_candidatas(
-            contexto, orcamento_obra, turnos_restantes
-        )
+        avaliacoes = self.avaliar_obras_candidatas(contexto, orcamento_obra, turnos_restantes)
         aprovadas = [av for av in avaliacoes if av.aprovada and av.payback is not None]
-
-        melhor: AvaliacaoObra | None = None
-        if aprovadas:
-            melhor = min(
+        melhor = (
+            min(
                 aprovadas,
-                key=lambda av: (
-                    float(av.payback),
-                    -av.economia_liquida_turno,
-                    av.tipo,
-                    av.regiao,
-                ),
+                key=lambda av: (float(av.payback), -av.economia_liquida_turno, av.tipo, av.regiao),
             )
+            if aprovadas
+            else None
+        )
 
         obra = (
             None
             if melhor is None
-            else EscolhaObra(
-                tipo=melhor.tipo,
-                regiao=melhor.regiao,
-                custo_estimado=melhor.custo_obra,
-            )
+            else EscolhaObra(tipo=melhor.tipo, regiao=melhor.regiao, custo_estimado=melhor.custo_obra)
         )
         custo_obra = 0.0 if obra is None else obra.custo_estimado
-
-        folga_saude = max(0.0, saldo - verba_alimentacao - custo_obra)
         aloc_saude = self.alocar_saude_proporcional(
-            contexto.proposta_saude.pedido, folga_saude
+            contexto.proposta_saude.pedido, max(0.0, saldo - verba_alim - custo_obra)
         )
-        verba_saude = aloc_saude.verba_total
-        caixa_preservado = max(0.0, saldo - verba_alimentacao - custo_obra - verba_saude)
+        caixa = max(0.0, saldo - verba_alim - custo_obra - aloc_saude.verba_total)
 
         return DecisaoPrefeito(
             obra=obra,
-            alocacao_alimentacao=AlocacaoAlimentacao(
-                verba_total=verba_alimentacao,
-                reserva_regional=None,
-            ),
+            alocacao_alimentacao=AlocacaoAlimentacao(verba_total=verba_alim, reserva_regional=None),
             alocacao_saude=aloc_saude,
             diagnostico={
                 "estrategia": self.nome,
                 "turno": contexto.turno,
-                "turnos_restantes": turnos_restantes,
-                "saldo_inicial": saldo,
-                "minimo_alimentacao": minimo_alimentacao,
-                "verba_alimentacao": verba_alimentacao,
-                "verba_saude": verba_saude,
+                "verba_alimentacao": verba_alim,
+                "verba_saude": aloc_saude.verba_total,
                 "custo_obra": custo_obra,
-                "caixa_preservado": caixa_preservado,
+                "caixa_preservado": caixa,
                 "payback_escolhido": None if melhor is None else melhor.payback,
-                "economia_liquida_escolhida": (
-                    None if melhor is None else melhor.economia_liquida_turno
-                ),
+                "economia_liquida_escolhida": None if melhor is None else melhor.economia_liquida_turno,
                 "avaliacoes": [
                     {
                         "tipo": av.tipo,
                         "regiao": av.regiao,
-                        "custo_obra": av.custo_obra,
-                        "economia_bruta_turno": av.economia_bruta_turno,
-                        "manutencao_turno": av.manutencao_turno,
-                        "economia_liquida_turno": av.economia_liquida_turno,
                         "payback": av.payback,
                         "aprovada": av.aprovada,
                         "motivo_rejeicao": av.motivo_rejeicao,
