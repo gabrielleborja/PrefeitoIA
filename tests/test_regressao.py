@@ -274,7 +274,7 @@ def test_casos_de_borda_e_nao_negatividade():
     pop = np.array([1000.0, 2000.0, 1500.0])
     reg = RegressorContagio(A)
 
-    # 1. Cidade totalmente sem infectados
+    # Cidade totalmente sem infectados
     res_zero = reg.atualizar(
         S=pop,
         I=np.zeros(3),
@@ -285,7 +285,7 @@ def test_casos_de_borda_e_nao_negatividade():
     assert res_zero.amostras_validas == 0
     assert res_zero.erro_mae == 0.0
 
-    # 2. Suscetíveis zerados em toda a cidade
+    # Suscetíveis zerados em toda a cidade
     res_sat = reg.atualizar(
         S=np.zeros(3),
         I=pop * 0.5,
@@ -295,7 +295,7 @@ def test_casos_de_borda_e_nao_negatividade():
     )
     assert res_sat.amostras_validas == 0
 
-    # 3. Fome idêntica entre bairros (colinearidade entre beta0 e c) e valores negativos descartados
+    # Fome idêntica entre bairros (colinearidade entre beta0 e c)
     res_colinear = reg.atualizar(
         S=np.array([900.0, 1800.0, 1400.0]),
         I=np.array([100.0, 200.0, 100.0]),
