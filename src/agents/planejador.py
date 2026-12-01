@@ -1,8 +1,6 @@
-# motor de planejamento em clones: alocação de 1 turno e obras em horizonte de H turnos
-from __future__ import annotations
-
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Self
 
 import numpy as np
 
@@ -17,9 +15,12 @@ from src.environment.notificacao import notificar, observacao_saude
 from src.environment.saude import passo_saude
 from src.environment.state import CityState
 
+from .alimentacao import SecretarioAlimentacao
 from .prefeito_base import (
     ContextoTurnoPrefeito,
+    DecisaoPrefeito,
     EscolhaObra,
+    PrefeitoBase,
     alocar_saude_proporcional,
     criar_contexto_turno,
 )
@@ -30,6 +31,7 @@ from .propostas import (
     ResultadoExecucaoAlimentacao,
     ResultadoExecucaoSaude,
 )
+from .saude import SecretarioSaude
 from .secretario_base import SecretarioBase
 
 PoliticaHorizonte = Literal["rapida", "completa"]
@@ -39,8 +41,6 @@ _TOL = 1e-9
 
 @dataclass(frozen=True)
 class PesosPlanejamento:
-    """Pesos da função de custo usada para ranquear perfis e trajetórias."""
-
     peso_infectados: float = 10.0
     peso_fome: float = 2.5
     peso_caos: float = 1.5
@@ -51,8 +51,6 @@ class PesosPlanejamento:
 
 @dataclass(frozen=True)
 class ResultadoPassoSimulacao:
-    """Estado e métricas resultantes da simulação de 1 turno sobre um clone."""
-
     state: CityState
     fome_media: float
     infectados_totais: float
@@ -68,8 +66,6 @@ class ResultadoPassoSimulacao:
 
 @dataclass(frozen=True)
 class PerfilAlocacao:
-    """Perfil candidato de alocação (e obra opcional) avaliado pelo planejador."""
-
     nome: str
     alocacao_alimentacao: AlocacaoAlimentacao
     alocacao_saude: AlocacaoSaude
@@ -78,8 +74,6 @@ class PerfilAlocacao:
 
 @dataclass(frozen=True)
 class AvaliacaoPerfil:
-    """Resultado completo da avaliação de um perfil candidato."""
-
     perfil: PerfilAlocacao
     resultado: ResultadoPassoSimulacao
     respeita_fome: bool
@@ -89,8 +83,6 @@ class AvaliacaoPerfil:
 
 @dataclass(frozen=True)
 class ResultadoPlanejamentoAlocacao:
-    """Melhor perfil escolhido pelo planejador de 1 turno e diagnósticos."""
-
     melhor: AvaliacaoPerfil
     avaliacoes: tuple[AvaliacaoPerfil, ...]
     usou_fallback_fome: bool
@@ -98,8 +90,6 @@ class ResultadoPlanejamentoAlocacao:
 
 @dataclass(frozen=True)
 class AvaliacaoObraHorizonte:
-    """Resultado da simulação de H turnos para uma opção candidata de obra."""
-
     obra: EscolhaObra | None
     melhor_alocacao_inicial: AvaliacaoPerfil
     trajetoria: tuple[ResultadoPassoSimulacao, ...]
@@ -114,29 +104,11 @@ class AvaliacaoObraHorizonte:
 
 @dataclass(frozen=True)
 class ResultadoPlanejamentoObras:
-    """Melhor dupla (obra + alocação do turno) escolhida sobre o horizonte H."""
-
     melhor: AvaliacaoObraHorizonte
     avaliacoes: tuple[AvaliacaoObraHorizonte, ...]
     horizonte_usado: int
     politica_horizonte: PoliticaHorizonte
     usou_fallback_fome: bool
-
-
-class SimuladorPassoTurno(Protocol):
-    """Protocolo injetável que executa 1 turno completo sobre clones isolados."""
-
-    def __call__(
-        self,
-        state: CityState,
-        cidade: Cidade,
-        alocacao_alimentacao: AlocacaoAlimentacao,
-        alocacao_saude: AlocacaoSaude,
-        *,
-        obra: EscolhaObra | None = None,
-        sec_alimentacao: SecretarioBase | None = None,
-        sec_saude: SecretarioBase | None = None,
-    ) -> ResultadoPassoSimulacao: ...
 
 
 def _garantir_observacao_secretarios(
@@ -145,14 +117,11 @@ def _garantir_observacao_secretarios(
     sec_alim: SecretarioBase | None,
     sec_saude: SecretarioBase | None,
     *,
-    forcar_atualizacao: bool = False,
     doses_aplicadas_anterior: np.ndarray | None = None,
 ) -> None:
     if sec_alim is not None:
         obs_atual = sec_alim.ultima_observacao
-        if forcar_atualizacao or obs_atual is None or obs_atual.turno != state.turno:
-            if forcar_atualizacao:
-                sec_alim.ultima_proposta = None
+        if obs_atual is None or obs_atual.turno != state.turno:
             sec_alim.observar(
                 ObservacaoAlimentacao(
                     turno=int(state.turno),
@@ -164,116 +133,10 @@ def _garantir_observacao_secretarios(
 
     if sec_saude is not None:
         obs_atual = sec_saude.ultima_observacao
-        if forcar_atualizacao or obs_atual is None or obs_atual.turno != state.turno:
-            if forcar_atualizacao:
-                sec_saude.ultima_proposta = None
+        if obs_atual is None or obs_atual.turno != state.turno:
             sec_saude.observar(
-                observacao_saude(
-                    state,
-                    cidade,
-                    doses_anteriores=doses_aplicadas_anterior,
-                )
+                observacao_saude(state, cidade, doses_anteriores=doses_aplicadas_anterior)
             )
-
-
-def _executar_alimentacao_fallback(
-    state: CityState, cidade: Cidade, aloc: AlocacaoAlimentacao
-) -> tuple[np.ndarray, float]:
-    """Aproximação determinística de entregas quando não há instância de secretário."""
-    p = state.params
-    preco_cesta = max(float(p.preco_cesta), _TOL)
-    verba = max(0.0, float(aloc.verba_total))
-    cestas = np.zeros(cidade.n, dtype=float)
-    if verba <= _TOL:
-        return cestas, 0.0
-
-    verba_usada = 0.0
-    if aloc.reserva_regional is not None:
-        for idx_reg, verba_reg_raw in enumerate(aloc.reserva_regional):
-            verba_reg = float(verba_reg_raw)
-            if verba_reg <= _TOL or idx_reg >= len(cidade.regioes):
-                continue
-            bairros_r = np.flatnonzero(cidade.regiao == idx_reg)
-            if len(bairros_r) == 0:
-                continue
-            fome_r = state.fome[bairros_r]
-            soma_peso = float(np.dot(cidade.pop[bairros_r], np.maximum(fome_r, 0.01)))
-            for idx_b in bairros_r:
-                peso = float(cidade.pop[idx_b] * max(state.fome[idx_b], 0.01))
-                parcela = verba_reg * (peso / soma_peso)
-                cestas[idx_b] += parcela / preco_cesta
-            verba_usada += verba_reg
-
-    verba_livre = max(0.0, verba - verba_usada)
-    if verba_livre > _TOL:
-        ordem = sorted(
-            range(cidade.n),
-            key=lambda i: (
-                state.seguranca[i] <= 1,
-                float(state.fome[i]),
-                float(cidade.pop[i]),
-            ),
-            reverse=True,
-        )
-        pesos = np.array(
-            [
-                float(cidade.pop[i])
-                * (max(float(state.fome[i]), 0.05) + (0.2 if state.seguranca[i] <= 1 else 0.0))
-                for i in ordem
-            ],
-            dtype=float,
-        )
-        soma_pesos = float(pesos.sum())
-        if soma_pesos > _TOL:
-            for pos_ord, idx_b in enumerate(ordem):
-                cestas[idx_b] += (verba_livre * (pesos[pos_ord] / soma_pesos)) / preco_cesta
-            verba_usada += verba_livre
-
-    return cestas, min(verba, verba_usada)
-
-
-def _executar_saude_fallback(
-    state: CityState, cidade: Cidade, aloc: AlocacaoSaude
-) -> tuple[np.ndarray, float]:
-    """Aproximação determinística de doses quando não há instância de secretário."""
-    p = state.params
-    preco_med = max(float(p.preco_med), _TOL)
-    custo_km = max(0.0, float(p.custo_km))
-    doses = np.zeros(cidade.n, dtype=float)
-    gasto_total = 0.0
-
-    for idx_reg in range(len(cidade.regioes)):
-        verba_r = (
-            max(0.0, float(aloc.verba_saude[idx_reg]))
-            if idx_reg < aloc.verba_saude.size
-            else 0.0
-        )
-        if verba_r <= _TOL:
-            continue
-        bairros_r = np.flatnonzero((cidade.regiao == idx_reg) & (state.I > _TOL))
-        if len(bairros_r) == 0:
-            continue
-
-        origem = int(cidade.mediana[idx_reg]) if state.posto[idx_reg] else cidade.prefeitura
-        dist_min = float(cidade.D[origem, bairros_r].min())
-        custo_transp_est = min(verba_r, custo_km * dist_min)
-        if verba_r < custo_km * dist_min - _TOL:
-            continue
-
-        verba_med = max(0.0, verba_r - custo_transp_est)
-        doses_disp = verba_med / preco_med
-        soma_i = float(state.I[bairros_r].sum())
-        if soma_i <= _TOL:
-            continue
-
-        gasto_med = 0.0
-        for idx_b in bairros_r:
-            alvo = min(float(state.I[idx_b]), doses_disp * (float(state.I[idx_b]) / soma_i))
-            doses[idx_b] = alvo
-            gasto_med += alvo * preco_med
-        gasto_total += min(verba_r, custo_transp_est + gasto_med)
-
-    return doses, gasto_total
 
 
 def _executar_passo_em_clone(
@@ -287,61 +150,42 @@ def _executar_passo_em_clone(
     sec_saude_c: SecretarioBase | None = None,
     doses_aplicadas_anterior: np.ndarray | None = None,
 ) -> ResultadoPassoSimulacao:
-    """Avança 1 turno diretamente sobre `estado`, `sec_alim_c` e `sec_saude_c` já clonados."""
+    """Avança 1 turno diretamente sobre estado e secretários já clonados."""
     p = estado.params
 
     if obra is not None:
         construir_instalacao(estado, cidade, obra.tipo, obra.regiao, debitar_saldo=True)
-
     manutencao = custo_manutencao_turno(estado, cidade)
 
+    if sec_alim_c is None:
+        sec_alim_c = SecretarioAlimentacao(cidade, p)
+    if sec_saude_c is None:
+        sec_saude_c = SecretarioSaude(cidade, p)
+
     _garantir_observacao_secretarios(
-        estado,
-        cidade,
-        sec_alim_c,
-        sec_saude_c,
-        forcar_atualizacao=False,
-        doses_aplicadas_anterior=doses_aplicadas_anterior,
+        estado, cidade, sec_alim_c, sec_saude_c, doses_aplicadas_anterior=doses_aplicadas_anterior
     )
+    if sec_saude_c.ultima_proposta is None:
+        sec_saude_c.propor()
 
-    res_alim: ResultadoExecucaoAlimentacao | None = None
-    res_saude: ResultadoExecucaoSaude | None = None
+    res_alim = sec_alim_c.executar(alocacao_alimentacao)
+    res_saude = sec_saude_c.executar(alocacao_saude)
 
-    if sec_alim_c is not None:
-        res_alim = sec_alim_c.executar(alocacao_alimentacao)
-        cestas = np.asarray(res_alim.cestas, dtype=float)
-        gasto_alim = float(res_alim.gasto_total)
-    else:
-        cestas, gasto_alim = _executar_alimentacao_fallback(
-            estado, cidade, alocacao_alimentacao
-        )
-
-    if sec_saude_c is not None:
-        res_saude = sec_saude_c.executar(alocacao_saude)
-        doses = np.asarray(res_saude.doses, dtype=float)
-        gasto_saude = float(res_saude.gasto_total)
-    else:
-        doses, gasto_saude = _executar_saude_fallback(estado, cidade, alocacao_saude)
-
-    # Passo 6: dinâmica determinística da fome
-    aplicar_entregas(estado, cidade, cestas)
+    aplicar_entregas(estado, cidade, np.asarray(res_alim.cestas, dtype=float))
     passo_fome(estado, cidade)
     f_media = fome_media(estado, cidade)
 
-    # Passo 7: contágio e notificação
-    novos, doses_ef = passo_saude(estado, cidade, doses)
+    novos, doses_ef = passo_saude(estado, cidade, np.asarray(res_saude.doses, dtype=float))
     notificar(estado, cidade, novos)
 
-    # Passo 8: caos, arrecadação e atualização do saldo
     i_total = float(estado.I.sum())
     taxa_fome = f_media / max(float(p.fome_max), 1e-6)
     taxa_doenca = i_total / max(float(p.infectados_max), 1.0)
-    caos = float(
-        np.clip(float(p.peso_fome) * taxa_fome + float(p.peso_saude) * taxa_doenca, 0.0, 1.0)
-    )
+    caos = float(np.clip(float(p.peso_fome) * taxa_fome + float(p.peso_saude) * taxa_doenca, 0.0, 1.0))
     arrecadacao = float(p.arrecadacao_base) * (1.0 - caos)
     estado.saldo = max(
-        0.0, float(estado.saldo) - gasto_alim - gasto_saude - manutencao + arrecadacao
+        0.0,
+        float(estado.saldo) - float(res_alim.gasto_total) - float(res_saude.gasto_total) - manutencao + arrecadacao,
     )
     estado.turno += 1
 
@@ -350,13 +194,7 @@ def _executar_passo_em_clone(
     derrota = derrota_fome or derrota_doenca
     vitoria = (not derrota) and (estado.turno >= int(p.turnos_max))
 
-    motivo: str | None = None
-    if derrota_fome:
-        motivo = "fome"
-    elif derrota_doenca:
-        motivo = "infectados"
-    elif vitoria:
-        motivo = "vitoria"
+    motivo = "fome" if derrota_fome else "infectados" if derrota_doenca else "vitoria" if vitoria else None
 
     return ResultadoPassoSimulacao(
         state=estado,
@@ -386,14 +224,8 @@ def simular_passo_turno_padrao(
     """Simula 1 turno completo sobre clones isolados de estado e secretários."""
     estado = state.clone()
     p = estado.params
-    sec_alim_c = (
-        None
-        if sec_alimentacao is None
-        else sec_alimentacao.clonar(cidade, novos_params=p)
-    )
-    sec_saude_c = (
-        None if sec_saude is None else sec_saude.clonar(cidade, novos_params=p)
-    )
+    sec_alim_c = None if sec_alimentacao is None else sec_alimentacao.clonar(cidade, novos_params=p)
+    sec_saude_c = None if sec_saude is None else sec_saude.clonar(cidade, novos_params=p)
     return _executar_passo_em_clone(
         estado,
         cidade,
@@ -405,23 +237,33 @@ def simular_passo_turno_padrao(
     )
 
 
+def _selecionar_melhor(
+    avaliacoes: list[Any],
+    chave_custo: Callable[[Any], tuple[Any, ...]],
+    chave_fallback: Callable[[Any], tuple[Any, ...]],
+) -> tuple[Any, bool]:
+    viaveis = [av for av in avaliacoes if av.viavel]
+    if viaveis:
+        return min(viaveis, key=chave_custo), False
+    com_fome_ok = [av for av in avaliacoes if av.respeita_fome]
+    if com_fome_ok:
+        return min(com_fome_ok, key=chave_custo), False
+    return min(avaliacoes, key=chave_fallback), True
+
+
 class PlanejadorAlocacao:
-    """Seleciona a melhor alocação em 1 turno simulando perfis candidatos em clones."""
+    """Seleciona a alocação de 1 turno avaliando perfis candidatos em clones."""
 
     def __init__(
         self,
         cidade: Cidade,
         *,
-        simulador_passo: SimuladorPassoTurno | None = None,
+        simulador_passo: Callable[..., ResultadoPassoSimulacao] | None = None,
         pesos: PesosPlanejamento | None = None,
     ) -> None:
-        self.cidade: Cidade = cidade
-        self.simulador_passo: SimuladorPassoTurno = (
-            simular_passo_turno_padrao if simulador_passo is None else simulador_passo
-        )
-        self.pesos: PesosPlanejamento = (
-            PesosPlanejamento() if pesos is None else pesos
-        )
+        self.cidade = cidade
+        self.simulador_passo = simular_passo_turno_padrao if simulador_passo is None else simulador_passo
+        self.pesos = PesosPlanejamento() if pesos is None else pesos
 
     def _fome_media_por_regiao(self, fome: np.ndarray) -> np.ndarray:
         n_regioes = len(self.cidade.regioes)
@@ -432,19 +274,14 @@ class PlanejadorAlocacao:
             bairros_r = np.flatnonzero(self.cidade.regiao == idx_reg)
             pop_r = float(self.cidade.pop[bairros_r].sum())
             if pop_r > _TOL:
-                medias[idx_reg] = float(
-                    np.dot(self.cidade.pop[bairros_r], fome[bairros_r]) / pop_r
-                )
+                medias[idx_reg] = float(np.dot(self.cidade.pop[bairros_r], fome[bairros_r]) / pop_r)
         return medias
 
-    def _regiao_critica_fome_doenca(
-        self, contexto: ContextoTurnoPrefeito
-    ) -> int | None:
+    def _regiao_critica_fome_doenca(self, contexto: ContextoTurnoPrefeito) -> int | None:
         inf_reg = contexto.proposta_saude.infectados_est_reg
-        fome_reg = self._fome_media_por_regiao(contexto.fome)
         if inf_reg.size != len(self.cidade.regioes):
             return None
-        scores = fome_reg * (1.0 + inf_reg)
+        scores = self._fome_media_por_regiao(contexto.fome) * (1.0 + inf_reg)
         if scores.size == 0 or float(scores.max()) <= _TOL:
             return None
         return int(np.argmax(scores))
@@ -492,36 +329,30 @@ class PlanejadorAlocacao:
         *,
         obra: EscolhaObra | None = None,
     ) -> list[PerfilAlocacao]:
-        """Gera um conjunto discreto e deduplicado de perfis factíveis no orçamento."""
         n_regioes = len(self.cidade.regioes)
         custo_obra = 0.0 if obra is None else max(0.0, float(obra.custo_estimado))
         saldo_livre = max(0.0, float(contexto.saldo) - custo_obra)
-        minimo_alim = min(
-            saldo_livre, max(0.0, float(contexto.proposta_alimentacao.custo_minimo))
-        )
+        minimo_alim = min(saldo_livre, max(0.0, float(contexto.proposta_alimentacao.custo_minimo)))
         folga_apos_min = max(0.0, saldo_livre - minimo_alim)
         regiao_critica = self._regiao_critica_fome_doenca(contexto)
 
         opcoes_alim: list[tuple[str, AlocacaoAlimentacao]] = [
             ("alim_min", AlocacaoAlimentacao(verba_total=minimo_alim, reserva_regional=None))
         ]
-
         if folga_apos_min > _TOL:
             for frac, tag in ((0.25, "alim_extra_25"), (0.50, "alim_extra_50")):
-                verba_a = min(saldo_livre, minimo_alim + frac * folga_apos_min)
                 opcoes_alim.append(
-                    (tag, AlocacaoAlimentacao(verba_total=verba_a, reserva_regional=None))
+                    (tag, AlocacaoAlimentacao(verba_total=min(saldo_livre, minimo_alim + frac * folga_apos_min)))
                 )
             if regiao_critica is not None:
                 extra_res = 0.30 * folga_apos_min
-                verba_a = min(saldo_livre, minimo_alim + extra_res)
                 reserva = np.zeros(n_regioes, dtype=float)
                 reserva[regiao_critica] = extra_res
                 opcoes_alim.append(
                     (
                         f"alim_reserva_{self.cidade.regioes[regiao_critica]}",
                         AlocacaoAlimentacao(
-                            verba_total=verba_a,
+                            verba_total=min(saldo_livre, minimo_alim + extra_res),
                             reserva_regional=reserva,
                         ),
                     )
@@ -533,25 +364,12 @@ class PlanejadorAlocacao:
 
         for nome_a, aloc_a in opcoes_alim:
             folga_saude = max(0.0, saldo_livre - aloc_a.verba_total)
-            opcoes_saude = [
+            opcoes_saude = (
                 ("saude_prop", alocar_saude_proporcional(self.cidade, pedidos_saude, folga_saude)),
-                (
-                    "saude_caixa_30",
-                    alocar_saude_proporcional(self.cidade, pedidos_saude, 0.70 * folga_saude),
-                ),
-                (
-                    "saude_risco",
-                    self._alocar_saude_priorizada(
-                        contexto, folga_saude, respeitar_piso_t_min=False
-                    ),
-                ),
-                (
-                    "saude_tmin",
-                    self._alocar_saude_priorizada(
-                        contexto, folga_saude, respeitar_piso_t_min=True
-                    ),
-                ),
-            ]
+                ("saude_caixa_30", alocar_saude_proporcional(self.cidade, pedidos_saude, 0.70 * folga_saude)),
+                ("saude_risco", self._alocar_saude_priorizada(contexto, folga_saude, respeitar_piso_t_min=False)),
+                ("saude_tmin", self._alocar_saude_priorizada(contexto, folga_saude, respeitar_piso_t_min=True)),
+            )
 
             for nome_s, aloc_s in opcoes_saude:
                 chave_res = (
@@ -581,7 +399,6 @@ class PlanejadorAlocacao:
     def calcular_custo_objetivo(
         self, resultado: ResultadoPassoSimulacao, state_referencia: CityState
     ) -> tuple[bool, bool, float]:
-        """Calcula se respeita `fome_max`, se é viável e o custo objetivo (menor é melhor)."""
         p = state_referencia.params
         fome_max = max(float(p.fome_max), 1e-6)
         inf_max = max(float(p.infectados_max), 1.0)
@@ -613,7 +430,6 @@ class PlanejadorAlocacao:
         sec_alimentacao: SecretarioBase | None = None,
         sec_saude: SecretarioBase | None = None,
     ) -> ResultadoPlanejamentoAlocacao:
-        """Simula todos os perfis em clones de 1 turno e retorna o melhor perfil."""
         perfis = self.gerar_perfis_candidatos(contexto, obra=obra)
         avaliacoes: list[AvaliacaoPerfil] = []
 
@@ -638,26 +454,11 @@ class PlanejadorAlocacao:
                 )
             )
 
-        viaveis = [av for av in avaliacoes if av.viavel]
-        com_fome_ok = [av for av in avaliacoes if av.respeita_fome]
-
-        if viaveis:
-            melhor = min(viaveis, key=lambda av: (av.custo_objetivo, av.perfil.nome))
-            usou_fallback = False
-        elif com_fome_ok:
-            melhor = min(com_fome_ok, key=lambda av: (av.custo_objetivo, av.perfil.nome))
-            usou_fallback = False
-        else:
-            melhor = min(
-                avaliacoes,
-                key=lambda av: (
-                    av.resultado.fome_media,
-                    av.resultado.infectados_totais,
-                    av.custo_objetivo,
-                ),
-            )
-            usou_fallback = True
-
+        melhor, usou_fallback = _selecionar_melhor(
+            avaliacoes,
+            lambda av: (av.custo_objetivo, av.perfil.nome),
+            lambda av: (av.resultado.fome_media, av.resultado.infectados_totais, av.custo_objetivo),
+        )
         return ResultadoPlanejamentoAlocacao(
             melhor=melhor,
             avaliacoes=tuple(avaliacoes),
@@ -666,7 +467,7 @@ class PlanejadorAlocacao:
 
 
 class PlanejadorObras:
-    """Planejador de obras em horizonte de H turnos para as opções de construção."""
+    """Planeja construção de obras simulando um horizonte de H turnos."""
 
     def __init__(
         self,
@@ -680,29 +481,22 @@ class PlanejadorObras:
         if horizonte < 1:
             raise ValueError(f"horizonte deve ser >= 1, recebeu {horizonte}")
         if politica_horizonte not in ("rapida", "completa"):
-            raise ValueError(
-                f"politica_horizonte inválida: {politica_horizonte!r}. Use 'rapida' ou 'completa'."
-            )
-        self.cidade: Cidade = cidade
-        self.horizonte: int = int(horizonte)
+            raise ValueError(f"politica_horizonte inválida: {politica_horizonte!r}")
+        self.cidade = cidade
+        self.horizonte = int(horizonte)
         self.politica_horizonte: PoliticaHorizonte = politica_horizonte
-        self.planejador_alocacao: PlanejadorAlocacao = (
+        self.planejador_alocacao = (
             PlanejadorAlocacao(cidade, pesos=pesos)
             if planejador_alocacao is None
             else planejador_alocacao
         )
-        self.pesos: PesosPlanejamento = (
-            self.planejador_alocacao.pesos if pesos is None else pesos
-        )
+        self.pesos = self.planejador_alocacao.pesos if pesos is None else pesos
 
     def listar_opcoes_construcao(
         self, state: CityState, *, incluir_nao_construir: bool = True
     ) -> list[EscolhaObra | None]:
-        """Enumera 'não construir' + instalações ainda não construídas que cabem no saldo."""
         opcoes: list[EscolhaObra | None] = [None] if incluir_nao_construir else []
-        for tipo, regiao, custo in opcoes_construcao_disponiveis(
-            state, self.cidade, apenas_com_saldo=True
-        ):
+        for tipo, regiao, custo in opcoes_construcao_disponiveis(state, self.cidade, apenas_com_saldo=True):
             opcoes.append(EscolhaObra(tipo=tipo, regiao=regiao, custo_estimado=custo))
         return opcoes
 
@@ -712,25 +506,17 @@ class PlanejadorObras:
         sec_alim: SecretarioBase,
         sec_saude: SecretarioBase,
         *,
-        forcar_atualizacao: bool,
         doses_anteriores: np.ndarray | None,
         incluir_estado_real: bool,
     ) -> ContextoTurnoPrefeito:
         _garantir_observacao_secretarios(
-            estado,
-            self.cidade,
-            sec_alim,
-            sec_saude,
-            forcar_atualizacao=forcar_atualizacao,
-            doses_aplicadas_anterior=doses_anteriores,
+            estado, self.cidade, sec_alim, sec_saude, doses_aplicadas_anterior=doses_anteriores
         )
-        prop_alim = sec_alim.propor()
-        prop_saude = sec_saude.propor()
         return criar_contexto_turno(
             estado,
             self.cidade,
-            prop_alim,
-            prop_saude,
+            sec_alim.propor(),
+            sec_saude.propor(),
             doses_aplicadas_anterior=doses_anteriores,
             incluir_estado_real=incluir_estado_real,
         )
@@ -738,11 +524,8 @@ class PlanejadorObras:
     def _decidir_alocacao_rapida_futuro(
         self, estado: CityState, contexto: ContextoTurnoPrefeito
     ) -> tuple[AlocacaoAlimentacao, AlocacaoSaude]:
-        """Política rápida e consistente para os turnos futuros k >= 1 no horizonte."""
         saldo = max(0.0, float(contexto.saldo))
-        minimo_alim = min(
-            saldo, max(0.0, float(contexto.proposta_alimentacao.custo_minimo))
-        )
+        minimo_alim = min(saldo, max(0.0, float(contexto.proposta_alimentacao.custo_minimo)))
         folga = max(0.0, saldo - minimo_alim)
 
         verba_alim = minimo_alim
@@ -755,9 +538,7 @@ class PlanejadorObras:
         folga_saude = max(0.0, saldo - verba_alim)
 
         if float(contexto.proposta_saude.pedido_total) <= _TOL or folga_saude <= _TOL:
-            aloc_saude = AlocacaoSaude(
-                verba_saude=np.zeros(len(self.cidade.regioes), dtype=float)
-            )
+            aloc_saude = AlocacaoSaude(verba_saude=np.zeros(len(self.cidade.regioes), dtype=float))
         else:
             aloc_saude = self.planejador_alocacao._alocar_saude_priorizada(
                 contexto, folga_saude, respeitar_piso_t_min=True
@@ -783,24 +564,15 @@ class PlanejadorObras:
                 passo, state_referencia
             )
             custos_passo.append(custo_p)
-            if not respeita_fome:
-                respeita_fome_todos = False
-            if passo.derrota:
-                derrota_algum = True
+            respeita_fome_todos = respeita_fome_todos and respeita_fome
+            derrota_algum = derrota_algum or passo.derrota
 
-        custo_medio = float(np.mean(custos_passo))
-        custo_final = float(custos_passo[-1])
-        custo_trajetoria = 0.6 * custo_medio + 0.4 * custo_final
-
-        # Penaliza derrotas precoces para preferir trajetórias que sobrevivem mais turnos
+        custo_trajetoria = 0.6 * float(np.mean(custos_passo)) + 0.4 * float(custos_passo[-1])
         if derrota_algum and horizonte_alvo > 0:
             turnos_faltando = max(0, horizonte_alvo - len(passos))
-            custo_trajetoria += self.pesos.penalidade_derrota * (
-                turnos_faltando / horizonte_alvo
-            )
+            custo_trajetoria += self.pesos.penalidade_derrota * (turnos_faltando / horizonte_alvo)
 
-        viavel = respeita_fome_todos and (not derrota_algum)
-        return respeita_fome_todos, derrota_algum, viavel, float(custo_trajetoria)
+        return respeita_fome_todos, derrota_algum, (respeita_fome_todos and not derrota_algum), float(custo_trajetoria)
 
     def _simular_opcao(
         self,
@@ -812,120 +584,58 @@ class PlanejadorObras:
         sec_alimentacao: SecretarioBase | None,
         sec_saude: SecretarioBase | None,
     ) -> AvaliacaoObraHorizonte:
-        usa_simulador_padrao = (
+        usa_padrao = (
             self.planejador_alocacao.simulador_passo is simular_passo_turno_padrao
+            and sec_alimentacao is not None
+            and sec_saude is not None
         )
         incluir_real = contexto.state_real is not None
 
-        # Turno 0: aplica construção candidata no clone e planeja a melhor alocação do turno
-        if usa_simulador_padrao and sec_alimentacao is not None and sec_saude is not None:
-            estado_pos_obra = state.clone()
-            p = estado_pos_obra.params
-            sec_alim_0 = sec_alimentacao.clonar(self.cidade, novos_params=p)
-            sec_saude_0 = sec_saude.clonar(self.cidade, novos_params=p)
+        if usa_padrao:
+            estado_roll = state.clone()
+            p = estado_roll.params
+            sec_alim_k: SecretarioBase | None = sec_alimentacao.clonar(self.cidade, novos_params=p)
+            sec_saude_k: SecretarioBase | None = sec_saude.clonar(self.cidade, novos_params=p)
             if obra is not None:
-                construir_instalacao(
-                    estado_pos_obra,
-                    self.cidade,
-                    obra.tipo,
-                    obra.regiao,
-                    debitar_saldo=True,
-                )
+                construir_instalacao(estado_roll, self.cidade, obra.tipo, obra.regiao, debitar_saldo=True)
             ctx_0 = criar_contexto_turno(
-                estado_pos_obra,
+                estado_roll,
                 self.cidade,
                 contexto.proposta_alimentacao,
                 contexto.proposta_saude,
                 doses_aplicadas_anterior=contexto.doses_aplicadas_anterior,
                 incluir_estado_real=incluir_real,
             )
-
-            res_aloc_0 = self.planejador_alocacao.planejar_alocacao(
-                estado_pos_obra,
-                ctx_0,
-                obra=None,
-                sec_alimentacao=sec_alim_0,
-                sec_saude=sec_saude_0,
-            )
-            melhor_0 = res_aloc_0.melhor
-            melhor_perfil_0 = PerfilAlocacao(
+            melhor_0 = self.planejador_alocacao.planejar_alocacao(
+                estado_roll, ctx_0, obra=None, sec_alimentacao=sec_alim_k, sec_saude=sec_saude_k
+            ).melhor
+            perfil_0 = PerfilAlocacao(
                 nome=melhor_0.perfil.nome,
                 alocacao_alimentacao=melhor_0.perfil.alocacao_alimentacao,
                 alocacao_saude=melhor_0.perfil.alocacao_saude,
                 obra=obra,
             )
             melhor_av_0 = AvaliacaoPerfil(
-                perfil=melhor_perfil_0,
+                perfil=perfil_0,
                 resultado=melhor_0.resultado,
                 respeita_fome=melhor_0.respeita_fome,
                 viavel=melhor_0.viavel,
                 custo_objetivo=melhor_0.custo_objetivo,
             )
-
-            # Reconstrói estado pós-turno 0 preservando os clones dos secretários para k >= 1
-            estado_roll = estado_pos_obra
             passo_0 = _executar_passo_em_clone(
                 estado_roll,
                 self.cidade,
-                melhor_perfil_0.alocacao_alimentacao,
-                melhor_perfil_0.alocacao_saude,
-                obra=None,
-                sec_alim_c=sec_alim_0,
-                sec_saude_c=sec_saude_0,
+                perfil_0.alocacao_alimentacao,
+                perfil_0.alocacao_saude,
+                sec_alim_c=sec_alim_k,
+                sec_saude_c=sec_saude_k,
             )
-            passos: list[ResultadoPassoSimulacao] = [passo_0]
-            doses_ant = passo_0.doses_efetivas
-
-            for _ in range(1, horizonte_alvo):
-                if passos[-1].derrota or passos[-1].vitoria:
-                    break
-                ctx_k = self._montar_contexto_clone(
-                    estado_roll,
-                    sec_alim_0,
-                    sec_saude_0,
-                    forcar_atualizacao=False,
-                    doses_anteriores=doses_ant,
-                    incluir_estado_real=incluir_real,
-                )
-                if self.politica_horizonte == "completa":
-                    res_k = self.planejador_alocacao.planejar_alocacao(
-                        estado_roll,
-                        ctx_k,
-                        obra=None,
-                        sec_alimentacao=sec_alim_0,
-                        sec_saude=sec_saude_0,
-                    )
-                    aloc_a_k = res_k.melhor.perfil.alocacao_alimentacao
-                    aloc_s_k = res_k.melhor.perfil.alocacao_saude
-                else:
-                    aloc_a_k, aloc_s_k = self._decidir_alocacao_rapida_futuro(
-                        estado_roll, ctx_k
-                    )
-
-                passo_k = _executar_passo_em_clone(
-                    estado_roll,
-                    self.cidade,
-                    aloc_a_k,
-                    aloc_s_k,
-                    obra=None,
-                    sec_alim_c=sec_alim_0,
-                    sec_saude_c=sec_saude_0,
-                    doses_aplicadas_anterior=doses_ant,
-                )
-                passos.append(passo_k)
-                doses_ant = passo_k.doses_efetivas
         else:
-            # Caminho compatível com simuladores injetáveis ou ausência de secretários
-            res_aloc_0 = self.planejador_alocacao.planejar_alocacao(
-                state,
-                contexto,
-                obra=obra,
-                sec_alimentacao=sec_alimentacao,
-                sec_saude=sec_saude,
-            )
-            melhor_av_0 = res_aloc_0.melhor
-            passos = [melhor_av_0.resultado]
-            estado_roll = melhor_av_0.resultado.state
+            melhor_av_0 = self.planejador_alocacao.planejar_alocacao(
+                state, contexto, obra=obra, sec_alimentacao=sec_alimentacao, sec_saude=sec_saude
+            ).melhor
+            passo_0 = melhor_av_0.resultado
+            estado_roll = passo_0.state
             sec_alim_k = (
                 None
                 if sec_alimentacao is None
@@ -937,38 +647,40 @@ class PlanejadorObras:
                 else sec_saude.clonar(self.cidade, novos_params=estado_roll.params)
             )
 
-            for _ in range(1, horizonte_alvo):
-                if passos[-1].derrota or passos[-1].vitoria:
-                    break
-                if sec_alim_k is not None and sec_saude_k is not None:
-                    ctx_k = self._montar_contexto_clone(
-                        estado_roll,
-                        sec_alim_k,
-                        sec_saude_k,
-                        forcar_atualizacao=False,
-                        doses_anteriores=passos[-1].doses_efetivas,
-                        incluir_estado_real=incluir_real,
-                    )
-                    if self.politica_horizonte == "completa":
-                        res_k = self.planejador_alocacao.planejar_alocacao(
-                            estado_roll,
-                            ctx_k,
-                            obra=None,
-                            sec_alimentacao=sec_alim_k,
-                            sec_saude=sec_saude_k,
-                        )
-                        aloc_a_k = res_k.melhor.perfil.alocacao_alimentacao
-                        aloc_s_k = res_k.melhor.perfil.alocacao_saude
-                    else:
-                        aloc_a_k, aloc_s_k = self._decidir_alocacao_rapida_futuro(
-                            estado_roll, ctx_k
-                        )
+        passos = [passo_0]
+        for _ in range(1, horizonte_alvo):
+            if passos[-1].derrota or passos[-1].vitoria:
+                break
+            if sec_alim_k is not None and sec_saude_k is not None:
+                ctx_k = self._montar_contexto_clone(
+                    estado_roll,
+                    sec_alim_k,
+                    sec_saude_k,
+                    doses_anteriores=passos[-1].doses_efetivas,
+                    incluir_estado_real=incluir_real,
+                )
+                if self.politica_horizonte == "completa":
+                    perfil_k = self.planejador_alocacao.planejar_alocacao(
+                        estado_roll, ctx_k, sec_alimentacao=sec_alim_k, sec_saude=sec_saude_k
+                    ).melhor.perfil
+                    aloc_a_k, aloc_s_k = perfil_k.alocacao_alimentacao, perfil_k.alocacao_saude
                 else:
-                    aloc_a_k = AlocacaoAlimentacao(verba_total=0.0, reserva_regional=None)
-                    aloc_s_k = AlocacaoSaude(
-                        verba_saude=np.zeros(len(self.cidade.regioes), dtype=float)
-                    )
+                    aloc_a_k, aloc_s_k = self._decidir_alocacao_rapida_futuro(estado_roll, ctx_k)
+            else:
+                aloc_a_k = AlocacaoAlimentacao(verba_total=0.0, reserva_regional=None)
+                aloc_s_k = AlocacaoSaude(verba_saude=np.zeros(len(self.cidade.regioes), dtype=float))
 
+            if usa_padrao:
+                passo_k = _executar_passo_em_clone(
+                    estado_roll,
+                    self.cidade,
+                    aloc_a_k,
+                    aloc_s_k,
+                    sec_alim_c=sec_alim_k,
+                    sec_saude_c=sec_saude_k,
+                    doses_aplicadas_anterior=passos[-1].doses_efetivas,
+                )
+            else:
                 passo_k = self.planejador_alocacao.simulador_passo(
                     estado_roll,
                     self.cidade,
@@ -978,8 +690,8 @@ class PlanejadorObras:
                     sec_alimentacao=sec_alim_k,
                     sec_saude=sec_saude_k,
                 )
-                passos.append(passo_k)
                 estado_roll = passo_k.state
+            passos.append(passo_k)
 
         passos_t = tuple(passos)
         respeita_fome, derrota_h, viavel, custo_traj = self._avaliar_trajetoria(
@@ -1008,7 +720,6 @@ class PlanejadorObras:
         sec_saude: SecretarioBase | None = None,
         horizonte: int | None = None,
     ) -> ResultadoPlanejamentoObras:
-        """Avalia 'não construir' + obras viáveis ao longo de H turnos e escolhe a melhor."""
         h_solicitado = self.horizonte if horizonte is None else int(horizonte)
         if h_solicitado < 1:
             raise ValueError(f"horizonte deve ser >= 1, recebeu {h_solicitado}")
@@ -1028,37 +739,14 @@ class PlanejadorObras:
             for obra in opcoes
         ]
 
-        def _chave_desempate_obra(av: AvaliacaoObraHorizonte) -> tuple[int, str, str]:
-            if av.obra is None:
-                return (0, "", "")
-            return (1, av.obra.tipo, av.obra.regiao)
+        def _desempate(av: AvaliacaoObraHorizonte) -> tuple[int, str, str]:
+            return (0, "", "") if av.obra is None else (1, av.obra.tipo, av.obra.regiao)
 
-        viaveis = [av for av in avaliacoes if av.viavel]
-        com_fome_ok = [av for av in avaliacoes if av.respeita_fome]
-
-        if viaveis:
-            melhor = min(
-                viaveis, key=lambda av: (av.custo_trajetoria, _chave_desempate_obra(av))
-            )
-            usou_fallback = False
-        elif com_fome_ok:
-            melhor = min(
-                com_fome_ok,
-                key=lambda av: (av.custo_trajetoria, _chave_desempate_obra(av)),
-            )
-            usou_fallback = False
-        else:
-            melhor = min(
-                avaliacoes,
-                key=lambda av: (
-                    av.fome_media_final,
-                    av.infectados_finais,
-                    av.custo_trajetoria,
-                    _chave_desempate_obra(av),
-                ),
-            )
-            usou_fallback = True
-
+        melhor, usou_fallback = _selecionar_melhor(
+            avaliacoes,
+            lambda av: (av.custo_trajetoria, _desempate(av)),
+            lambda av: (av.fome_media_final, av.infectados_finais, av.custo_trajetoria, _desempate(av)),
+        )
         return ResultadoPlanejamentoObras(
             melhor=melhor,
             avaliacoes=tuple(avaliacoes),
@@ -1066,3 +754,129 @@ class PlanejadorObras:
             politica_horizonte=self.politica_horizonte,
             usou_fallback_fome=usou_fallback,
         )
+
+
+class PrefeitoPlanejadorBase(PrefeitoBase):
+    """Base comum para prefeitos com rollout (Oráculo e Nível 3)."""
+
+    def __init__(
+        self,
+        cidade: Cidade,
+        params: Any = None,
+        *,
+        horizonte: int = 6,
+        politica_horizonte: PoliticaHorizonte = "rapida",
+        pesos: PesosPlanejamento | None = None,
+        planejador_obras: PlanejadorObras | None = None,
+        sec_alimentacao: SecretarioBase | None = None,
+        sec_saude: SecretarioBase | None = None,
+    ) -> None:
+        super().__init__(cidade, params)
+        self.pesos = PesosPlanejamento() if pesos is None else pesos
+        if planejador_obras is not None:
+            self.planejador_obras = planejador_obras
+        else:
+            self.planejador_obras = PlanejadorObras(
+                cidade,
+                horizonte=horizonte,
+                politica_horizonte=politica_horizonte,
+                planejador_alocacao=PlanejadorAlocacao(cidade, pesos=self.pesos),
+                pesos=self.pesos,
+            )
+        self._sec_alimentacao = sec_alimentacao
+        self._sec_saude = sec_saude
+        self._cache_dist_alim: dict[tuple[Any, ...], float] = {}
+        self._cache_ciclos_alim: dict[Any, tuple[np.ndarray, np.ndarray]] = {}
+        self._cache_dist_saude: dict[tuple[Any, ...], float] = {}
+        self.ultimo_planejamento: ResultadoPlanejamentoObras | None = None
+
+    @property
+    def horizonte(self) -> int:
+        return self.planejador_obras.horizonte
+
+    def vincular_secretarios(
+        self,
+        sec_alimentacao: SecretarioBase | None,
+        sec_saude: SecretarioBase | None,
+    ) -> None:
+        self._sec_alimentacao = sec_alimentacao
+        self._sec_saude = sec_saude
+
+    def _preparar_secretario_alimentacao(
+        self, state_ref: CityState, contexto: ContextoTurnoPrefeito
+    ) -> SecretarioBase:
+        if self._sec_alimentacao is not None:
+            return self._sec_alimentacao
+        sec = SecretarioAlimentacao(self.cidade, state_ref.params)
+        sec._cache_dist_rota = self._cache_dist_alim
+        sec._cache_ciclos = self._cache_ciclos_alim
+        sec.ultima_observacao = ObservacaoAlimentacao(
+            turno=int(state_ref.turno),
+            fome=state_ref.fome.copy(),
+            seguranca=state_ref.seguranca.copy(),
+            deposito=state_ref.deposito.copy(),
+        )
+        sec.ultima_proposta = contexto.proposta_alimentacao
+        return sec
+
+    def _montar_decisao_planejada(
+        self,
+        contexto: ContextoTurnoPrefeito,
+        res_obras: ResultadoPlanejamentoObras,
+        extra_diag: dict[str, Any] | None = None,
+    ) -> DecisaoPrefeito:
+        melhor = res_obras.melhor
+        perfil = melhor.melhor_alocacao_inicial.perfil
+        obra = melhor.obra
+        custo_obra = 0.0 if obra is None else max(0.0, float(obra.custo_estimado))
+        verba_alim = float(perfil.alocacao_alimentacao.verba_total)
+        verba_saude = float(perfil.alocacao_saude.verba_total)
+        caixa = max(0.0, float(contexto.saldo) - custo_obra - verba_alim - verba_saude)
+
+        diag: dict[str, Any] = {
+            "estrategia": self.nome,
+            "turno": contexto.turno,
+            "horizonte_usado": res_obras.horizonte_usado,
+            "custo_obra": custo_obra,
+            "verba_alimentacao": verba_alim,
+            "verba_saude": verba_saude,
+            "caixa_preservado": caixa,
+            "opcoes_obras_avaliadas": [
+                {
+                    "tipo": None if av.obra is None else av.obra.tipo,
+                    "regiao": None if av.obra is None else av.obra.regiao,
+                    "custo_trajetoria": av.custo_trajetoria,
+                    "viavel": av.viavel,
+                }
+                for av in res_obras.avaliacoes
+            ],
+        }
+        if extra_diag:
+            diag.update(extra_diag)
+
+        return DecisaoPrefeito(
+            obra=obra,
+            alocacao_alimentacao=perfil.alocacao_alimentacao,
+            alocacao_saude=perfil.alocacao_saude,
+            diagnostico=diag,
+        )
+
+    def _resetar_estado_interno(self) -> None:
+        self.ultimo_planejamento = None
+        self._cache_dist_alim.clear()
+        self._cache_ciclos_alim.clear()
+        self._cache_dist_saude.clear()
+
+    def _clonar_estado_interno(self, origem: Self) -> None:
+        self._sec_alimentacao = (
+            None if origem._sec_alimentacao is None else origem._sec_alimentacao.clonar(self.cidade)
+        )
+        self._sec_saude = (
+            None if origem._sec_saude is None else origem._sec_saude.clonar(self.cidade)
+        )
+        self._cache_dist_alim = dict(origem._cache_dist_alim)
+        self._cache_ciclos_alim = {
+            k: (v[0].copy(), v[1].copy()) for k, v in origem._cache_ciclos_alim.items()
+        }
+        self._cache_dist_saude = dict(origem._cache_dist_saude)
+        self.ultimo_planejamento = None

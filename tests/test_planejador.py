@@ -4,11 +4,7 @@ import networkx as nx
 import numpy as np
 import pytest
 
-from src.agents import (
-    ObservacaoAlimentacao,
-    SecretarioAlimentacao,
-    SecretarioSaude,
-)
+from src.agents import ObservacaoAlimentacao, SecretarioAlimentacao, SecretarioSaude
 from src.agents.planejador import (
     PlanejadorAlocacao,
     PlanejadorObras,
@@ -23,6 +19,32 @@ from src.environment.notificacao import calcular_p_notif, observacao_saude
 from src.environment.state import CityState, estado_inicial
 from src.utils import criar_rng
 from tests.helpers import cidade_teste_real, params_reais
+
+
+def _observar_e_criar_ctx(
+    state: CityState,
+    cidade,
+    sec_alim: SecretarioAlimentacao,
+    sec_saude: SecretarioSaude,
+    *,
+    incluir_estado_real: bool = False,
+):
+    sec_alim.observar(
+        ObservacaoAlimentacao(
+            turno=state.turno,
+            fome=state.fome.copy(),
+            seguranca=state.seguranca.copy(),
+            deposito=state.deposito.copy(),
+        )
+    )
+    sec_saude.observar(observacao_saude(state, cidade))
+    return criar_contexto_turno(
+        state,
+        cidade,
+        sec_alim.propor(),
+        sec_saude.propor(),
+        incluir_estado_real=incluir_estado_real,
+    )
 
 
 def _preparar_cenario_real(
@@ -44,25 +66,11 @@ def _preparar_cenario_real(
     if I_inicial is not None:
         state.I = np.array(I_inicial, dtype=float)
         state.S = np.maximum(0.0, cidade.pop - state.I)
-
     state.notificados = state.I * 0.5
 
     sec_alim = SecretarioAlimentacao(cidade, params)
     sec_saude = SecretarioSaude(cidade, params)
-
-    obs_alim = ObservacaoAlimentacao(
-        turno=state.turno,
-        fome=state.fome.copy(),
-        seguranca=state.seguranca.copy(),
-        deposito=state.deposito.copy(),
-    )
-    obs_saude = observacao_saude(state, cidade)
-
-    sec_alim.observar(obs_alim)
-    sec_saude.observar(obs_saude)
-    prop_alim = sec_alim.propor()
-    prop_saude = sec_saude.propor()
-    ctx = criar_contexto_turno(state, cidade, prop_alim, prop_saude)
+    ctx = _observar_e_criar_ctx(state, cidade, sec_alim, sec_saude)
     return cidade, state, sec_alim, sec_saude, ctx
 
 
@@ -73,17 +81,13 @@ def test_planejador_isola_estado_e_secretarios_originais():
         I_inicial=[400.0, 200.0, 100.0],
     )
 
-    S_antes = state.S.copy()
-    I_antes = state.I.copy()
-    fome_antes = state.fome.copy()
-    seg_antes = state.seguranca.copy()
+    S_antes, I_antes = state.S.copy(), state.I.copy()
+    fome_antes, seg_antes = state.fome.copy(), state.seguranca.copy()
     dep_antes = state.deposito.copy()
-    saldo_antes = state.saldo
-    turno_antes = state.turno
+    saldo_antes, turno_antes = state.saldo, state.turno
     inf_est_antes = sec_saude.infectados_est.copy()
 
-    planejador = PlanejadorAlocacao(cidade)
-    resultado = planejador.planejar_alocacao(
+    resultado = PlanejadorAlocacao(cidade).planejar_alocacao(
         state,
         ctx,
         obra=EscolhaObra(tipo="deposito", regiao="norte", custo_estimado=24000.0),
@@ -110,14 +114,12 @@ def test_perfis_candidatos_sao_factiveis_e_deduplicados():
         fome_inicial=[0.50, 0.40, 0.25],
         I_inicial=[300.0, 100.0, 500.0],
     )
-    planejador = PlanejadorAlocacao(cidade)
-    perfis = planejador.gerar_perfis_candidatos(ctx)
+    perfis = PlanejadorAlocacao(cidade).gerar_perfis_candidatos(ctx)
 
     assert len(perfis) >= 4
     chaves = set()
     for p in perfis:
-        gasto = p.alocacao_alimentacao.verba_total + p.alocacao_saude.verba_total
-        assert gasto <= ctx.saldo + 1e-9
+        assert p.alocacao_alimentacao.verba_total + p.alocacao_saude.verba_total <= ctx.saldo + 1e-9
         res = (
             ()
             if p.alocacao_alimentacao.reserva_regional is None
@@ -140,7 +142,6 @@ def test_planejador_respeita_restricao_rigida_de_fome_e_usa_fallback_quando_impo
         fome_max=0.40,
     )
 
-    # Caso 1: existe caixa para manter fome <= fome_max
     planejador = PlanejadorAlocacao(cidade)
     res_viavel = planejador.planejar_alocacao(
         state, ctx, sec_alimentacao=sec_alim, sec_saude=sec_saude
@@ -149,7 +150,7 @@ def test_planejador_respeita_restricao_rigida_de_fome_e_usa_fallback_quando_impo
     assert res_viavel.melhor.respeita_fome
     assert res_viavel.melhor.resultado.fome_media <= 0.40 + 1e-9
 
-    # Caso 2: caixa quase zerado torna impossível cumprir fome_max -> ativa fallback pela menor fome
+    # Caixa insuficiente força fallback pela menor fome possível
     _, state_crit, sec_alim_c, sec_saude_c, ctx_crit = _preparar_cenario_real(
         saldo=200.0,
         fome_inicial=[0.70, 0.70, 0.70],
@@ -160,8 +161,8 @@ def test_planejador_respeita_restricao_rigida_de_fome_e_usa_fallback_quando_impo
         state_crit, ctx_crit, sec_alimentacao=sec_alim_c, sec_saude=sec_saude_c
     )
     assert res_fallback.usou_fallback_fome
-    menor_fome_possivel = min(av.resultado.fome_media for av in res_fallback.avaliacoes)
-    assert res_fallback.melhor.resultado.fome_media == pytest.approx(menor_fome_possivel)
+    menor_fome = min(av.resultado.fome_media for av in res_fallback.avaliacoes)
+    assert res_fallback.melhor.resultado.fome_media == pytest.approx(menor_fome)
 
 
 def test_planejador_supera_reativo_em_cenario_com_acoplamento_fome_e_t_min():
@@ -191,10 +192,7 @@ def test_planejador_supera_reativo_em_cenario_com_acoplamento_fome_e_t_min():
 
     _, _, custo_reativo = planejador.calcular_custo_objetivo(res_reativo, state)
     assert res_plan.melhor.custo_objetivo <= custo_reativo + 1e-9
-    assert (
-        res_plan.melhor.resultado.infectados_totais
-        <= res_reativo.infectados_totais + 1e-6
-    )
+    assert res_plan.melhor.resultado.infectados_totais <= res_reativo.infectados_totais + 1e-6
 
 
 def test_planejador_aceita_simulador_injetavel_e_filtra_por_fome():
@@ -231,18 +229,24 @@ def test_planejador_aceita_simulador_injetavel_e_filtra_por_fome():
             vitoria=False,
         )
 
-    planejador = PlanejadorAlocacao(cidade, simulador_passo=simulador_stub)
-    resultado = planejador.planejar_alocacao(state, ctx)
-
+    resultado = PlanejadorAlocacao(cidade, simulador_passo=simulador_stub).planejar_alocacao(state, ctx)
     assert len(chamadas) == len(resultado.avaliacoes)
     assert resultado.melhor.respeita_fome
     assert resultado.melhor.resultado.fome_media == pytest.approx(0.20)
     assert not resultado.usou_fallback_fome
 
 
-def _cidade_quatro_regioes():
-    """Cidade com 4 regiões para validar enumeração das 9 opções (None + 8 obras)."""
+def _montar_cidade_coords(coords: dict[str, tuple[float, float, str | None, int]], arestas: list[tuple[str, str]]):
     grafo = nx.Graph()
+    for no, (x, y, reg, pop) in coords.items():
+        grafo.add_node(no, regiao=reg, pop=pop, pos=(x, y))
+    for u, v in arestas:
+        px, py = grafo.nodes[u]["pos"], grafo.nodes[v]["pos"]
+        grafo.add_edge(u, v, weight=math.hypot(px[0] - py[0], px[1] - py[1]))
+    return montar_cidade(grafo)
+
+
+def _cidade_quatro_regioes():
     coords = {
         "P": (0.0, 0.0, None, 0),
         "N1": (0.0, 100.0, "norte", 3000),
@@ -254,35 +258,23 @@ def _cidade_quatro_regioes():
         "O1": (-120.0, 0.0, "oeste", 3000),
         "O2": (-150.0, 20.0, "oeste", 2000),
     }
-    for no, (x, y, reg, pop) in coords.items():
-        grafo.add_node(no, regiao=reg, pop=pop, pos=(x, y))
     arestas = [
         ("P", "N1"), ("N1", "N2"),
         ("P", "S1"), ("S1", "S2"),
         ("P", "L1"), ("L1", "L2"),
         ("P", "O1"), ("O1", "O2"),
     ]
-    for u, v in arestas:
-        pos_u, pos_v = grafo.nodes[u]["pos"], grafo.nodes[v]["pos"]
-        grafo.add_edge(u, v, weight=math.hypot(pos_u[0] - pos_v[0], pos_u[1] - pos_v[1]))
-    return montar_cidade(grafo)
+    return _montar_cidade_coords(coords, arestas)
 
 
 def _cidade_regiao_distante_epidemia():
-    """Cidade com região próxima e região distante com surto ativo."""
-    grafo = nx.Graph()
     coords = {
         "P": (0.0, 0.0, None, 0),
         "C1": (20.0, 0.0, "centro", 4000),
         "D1": (350.0, 0.0, "distante", 2500),
         "D2": (370.0, 0.0, "distante", 2500),
     }
-    for no, (x, y, reg, pop) in coords.items():
-        grafo.add_node(no, regiao=reg, pop=pop, pos=(x, y))
-    for u, v in [("P", "C1"), ("P", "D1"), ("D1", "D2")]:
-        pos_u, pos_v = grafo.nodes[u]["pos"], grafo.nodes[v]["pos"]
-        grafo.add_edge(u, v, weight=math.hypot(pos_u[0] - pos_v[0], pos_u[1] - pos_v[1]))
-    return montar_cidade(grafo)
+    return _montar_cidade_coords(coords, [("P", "C1"), ("P", "D1"), ("D1", "D2")])
 
 
 def test_planejador_obras_enumera_9_opcoes_e_isola_estado():
@@ -296,28 +288,14 @@ def test_planejador_obras_enumera_9_opcoes_e_isola_estado():
 
     sec_alim = SecretarioAlimentacao(cidade, params)
     sec_saude = SecretarioSaude(cidade, params)
-    sec_alim.observar(
-        ObservacaoAlimentacao(
-            turno=1,
-            fome=state.fome.copy(),
-            seguranca=state.seguranca.copy(),
-            deposito=state.deposito.copy(),
-        )
-    )
-    sec_saude.observar(observacao_saude(state, cidade))
-    ctx = criar_contexto_turno(
-        state, cidade, sec_alim.propor(), sec_saude.propor(), incluir_estado_real=True
-    )
+    ctx = _observar_e_criar_ctx(state, cidade, sec_alim, sec_saude, incluir_estado_real=True)
 
     plan_obras = PlanejadorObras(cidade, horizonte=3)
     opcoes = plan_obras.listar_opcoes_construcao(state)
-    assert len(opcoes) == 9  # None + 4 depósitos + 4 postos
+    assert len(opcoes) == 9
     assert opcoes[0] is None
 
-    S_antes = state.S.copy()
-    I_antes = state.I.copy()
-    saldo_antes = state.saldo
-
+    S_antes, I_antes, saldo_antes = state.S.copy(), state.I.copy(), state.saldo
     res = plan_obras.planejar(state, ctx, sec_alimentacao=sec_alim, sec_saude=sec_saude)
     assert isinstance(res, ResultadoPlanejamentoObras)
     assert len(res.avaliacoes) == 9
@@ -330,11 +308,7 @@ def test_planejador_obras_enumera_9_opcoes_e_isola_estado():
 
     custo_obra = 0.0 if res.melhor.obra is None else res.melhor.obra.custo_estimado
     aloc_0 = res.melhor.melhor_alocacao_inicial.perfil
-    gasto_total = (
-        custo_obra
-        + aloc_0.alocacao_alimentacao.verba_total
-        + aloc_0.alocacao_saude.verba_total
-    )
+    gasto_total = custo_obra + aloc_0.alocacao_alimentacao.verba_total + aloc_0.alocacao_saude.verba_total
     assert gasto_total <= state.saldo + 1e-9
 
 
@@ -357,28 +331,17 @@ def test_planejador_obras_enxerga_posto_em_horizonte_para_conter_epidemia():
     state.turno = 1
     state.fome = np.array([0.05, 0.05, 0.05])
     state.seguranca = np.array([6, 6, 6], dtype=int)
-    state.I = np.array([0.0, 220.0, 220.0])  # surto concentrado na região distante
+    state.I = np.array([0.0, 220.0, 220.0])
     state.S = cidade.pop - state.I
     state.notificados = state.I * calcular_p_notif(state, cidade)
 
     sec_alim = SecretarioAlimentacao(cidade, params)
     sec_saude = SecretarioSaude(cidade, params)
-    sec_alim.observar(
-        ObservacaoAlimentacao(
-            turno=1,
-            fome=state.fome.copy(),
-            seguranca=state.seguranca.copy(),
-            deposito=state.deposito.copy(),
-        )
-    )
-    sec_saude.observar(observacao_saude(state, cidade))
-    ctx = criar_contexto_turno(
-        state, cidade, sec_alim.propor(), sec_saude.propor(), incluir_estado_real=True
-    )
+    ctx = _observar_e_criar_ctx(state, cidade, sec_alim, sec_saude, incluir_estado_real=True)
 
-    plan_obras = PlanejadorObras(cidade, horizonte=6)
-    res = plan_obras.planejar(state, ctx, sec_alimentacao=sec_alim, sec_saude=sec_saude)
-
+    res = PlanejadorObras(cidade, horizonte=6).planejar(
+        state, ctx, sec_alimentacao=sec_alim, sec_saude=sec_saude
+    )
     assert res.melhor.obra is not None
     assert res.melhor.obra.tipo == "posto"
     assert res.melhor.obra.regiao == "distante"
@@ -402,42 +365,17 @@ def test_planejador_obras_nao_constroi_perto_do_fim_ou_sem_caixa():
 
     sec_alim = SecretarioAlimentacao(cidade, params)
     sec_saude = SecretarioSaude(cidade, params)
-    sec_alim.observar(
-        ObservacaoAlimentacao(
-            turno=50,
-            fome=state.fome.copy(),
-            seguranca=state.seguranca.copy(),
-            deposito=state.deposito.copy(),
-        )
-    )
-    sec_saude.observar(observacao_saude(state, cidade))
-    ctx = criar_contexto_turno(
-        state, cidade, sec_alim.propor(), sec_saude.propor(), incluir_estado_real=True
-    )
+    ctx = _observar_e_criar_ctx(state, cidade, sec_alim, sec_saude, incluir_estado_real=True)
 
     plan_obras = PlanejadorObras(cidade, horizonte=6)
     res_fim = plan_obras.planejar(state, ctx, sec_alimentacao=sec_alim, sec_saude=sec_saude)
     assert res_fim.horizonte_usado == 2
     assert res_fim.melhor.obra is None
 
-    # Sem caixa suficiente para qualquer obra: avalia apenas 'não construir'
     state.turno = 5
     state.saldo = 5000.0
-    sec_alim.observar(
-        ObservacaoAlimentacao(
-            turno=5,
-            fome=state.fome.copy(),
-            seguranca=state.seguranca.copy(),
-            deposito=state.deposito.copy(),
-        )
-    )
-    sec_saude.observar(observacao_saude(state, cidade))
-    ctx_pobre = criar_contexto_turno(
-        state, cidade, sec_alim.propor(), sec_saude.propor(), incluir_estado_real=True
-    )
-    res_pobre = plan_obras.planejar(
-        state, ctx_pobre, sec_alimentacao=sec_alim, sec_saude=sec_saude
-    )
+    ctx_pobre = _observar_e_criar_ctx(state, cidade, sec_alim, sec_saude, incluir_estado_real=True)
+    res_pobre = plan_obras.planejar(state, ctx_pobre, sec_alimentacao=sec_alim, sec_saude=sec_saude)
     assert len(res_pobre.avaliacoes) == 1
     assert res_pobre.melhor.obra is None
 
@@ -454,9 +392,9 @@ def test_planejador_obras_politica_completa_e_validacoes():
         fome_inicial=[0.20, 0.20, 0.20],
         I_inicial=[150.0, 80.0, 40.0],
     )
-    plan_comp = PlanejadorObras(cidade, horizonte=2, politica_horizonte="completa")
-    res = plan_comp.planejar(state, ctx, sec_alimentacao=sec_alim, sec_saude=sec_saude)
+    res = PlanejadorObras(cidade, horizonte=2, politica_horizonte="completa").planejar(
+        state, ctx, sec_alimentacao=sec_alim, sec_saude=sec_saude
+    )
     assert res.politica_horizonte == "completa"
     assert res.horizonte_usado == 2
     assert len(res.melhor.trajetoria) == 2
-
