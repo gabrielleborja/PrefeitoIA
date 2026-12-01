@@ -2,6 +2,7 @@
 import json
 import math
 from dataclasses import dataclass
+from pathlib import Path
 
 import networkx as nx
 import numpy as np
@@ -66,8 +67,8 @@ def montar_cidade(grafo: nx.Graph) -> Cidade:
     return Cidade(ids, regioes, regiao, pop, A, D, mediana, grafo)
 
 
-def grafo_de_json(caminho: str) -> nx.Graph:
-    """Leitor provisório do JSON da cidade, até a P4 entregar o carregar_cidade.
+def grafo_de_json(caminho: str | Path) -> nx.Graph:
+    """Lê o grafo da cidade a partir de um JSON.
 
     Cada nó guarda região, população e posição; o peso de cada aresta é a
     distância euclidiana entre as posições dos dois nós.
@@ -85,3 +86,8 @@ def grafo_de_json(caminho: str) -> nx.Graph:
         grafo.add_edge(u, v, weight=distancia)
 
     return grafo
+
+
+def carregar_cidade(caminho_json: str | Path) -> Cidade:
+    """Carrega um JSON e monta os arrays e distâncias usados pela simulação."""
+    return montar_cidade(grafo_de_json(caminho_json))

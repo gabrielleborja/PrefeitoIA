@@ -2,7 +2,7 @@ from pathlib import Path
 
 import numpy as np
 
-from src.environment.cidade import Cidade, grafo_de_json, montar_cidade
+from src.environment.cidade import Cidade, carregar_cidade
 from src.environment.params import Params, carregar_params
 from src.environment.state import CityState
 from src.environment.notificacao import calcular_p_notif
@@ -18,7 +18,7 @@ def params_reais(**substituicoes) -> Params:
 
 def cidade_teste_real(caminho: Path = CAMINHO_CIDADE_TESTE) -> Cidade:
     """Monta a Cidade real a partir de data/cidade_teste.json."""
-    return montar_cidade(grafo_de_json(caminho))
+    return carregar_cidade(caminho)
 
 
 def p_notif_real(estado: CityState, cidade: Cidade) -> np.ndarray:
