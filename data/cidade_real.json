@@ -1,0 +1,37 @@
+{
+  "nos": [
+    {"id": "P",  "regiao": null,       "pop": 0,     "pos": [393, 335]},
+    {"id": "R2", "regiao": "vermelha", "pop": 20000, "pos": [262, 233]},
+    {"id": "R1", "regiao": "vermelha", "pop": 8000,  "pos": [150, 160]},
+    {"id": "L1", "regiao": "laranja",  "pop": 9000,  "pos": [500, 130]},
+    {"id": "L2", "regiao": "laranja",  "pop": 12000, "pos": [525, 247]},
+    {"id": "L3", "regiao": "laranja",  "pop": 10000, "pos": [648, 180]},
+    {"id": "A2", "regiao": "azul",     "pop": 18000, "pos": [242, 480]},
+    {"id": "A1", "regiao": "azul",     "pop": 16000, "pos": [140, 540]},
+    {"id": "V1", "regiao": "verde",    "pop": 7000,  "pos": [464, 415]},
+    {"id": "V2", "regiao": "verde",    "pop": 6000,  "pos": [585, 397]},
+    {"id": "V3", "regiao": "verde",    "pop": 5000,  "pos": [700, 458]},
+    {"id": "V4", "regiao": "verde",    "pop": 13000, "pos": [490, 528]},
+    {"id": "V5", "regiao": "verde",    "pop": 8000,  "pos": [552, 616]},
+    {"id": "V6", "regiao": "verde",    "pop": 9000,  "pos": [657, 555]}
+  ],
+  "arestas": [
+    {"de": "R1", "para": "R2"},
+    {"de": "R1", "para": "A1"},
+    {"de": "R2", "para": "P"},
+    {"de": "L1", "para": "L2"},
+    {"de": "L2", "para": "P"},
+    {"de": "L2", "para": "L3"},
+    {"de": "L3", "para": "V3"},
+    {"de": "A1", "para": "A2"},
+    {"de": "A2", "para": "P"},
+    {"de": "A2", "para": "V4"},
+    {"de": "P",  "para": "V1"},
+    {"de": "V1", "para": "V2"},
+    {"de": "V1", "para": "V4"},
+    {"de": "V2", "para": "V3"},
+    {"de": "V3", "para": "V6"},
+    {"de": "V6", "para": "V5"},
+    {"de": "V5", "para": "V4"}
+  ]
+}
