@@ -168,3 +168,67 @@ def test_idempotencia_e_clone_com_execucao():
     assert sec.imunes_est_total[0] == pytest.approx(0.0)
     assert sec.ultima_proposta is None
     assert sec.ultimo_resultado is None
+
+
+def test_carregar_estimativas_atualiza_estado_publicamente_e_preserva_idempotencia():
+    cidade = cidade_teste_real()
+    params = params_reais(duracao_imunidade=3)
+    sec = SecretarioSaude(cidade, params)
+    p_fixo = np.full(cidade.n, 0.5)
+    posto = np.zeros(len(cidade.regioes), dtype=bool)
+    obs = ObservacaoSaude(
+        turno=2,
+        notificados=np.array([15.0, 10.0, 5.0]),
+        p_notif=p_fixo,
+        posto=posto,
+    )
+    imunes_2d = np.array(
+        [
+            [10.0, 20.0, 30.0],
+            [0.0, 5.0, 5.0],
+            [1.0, 2.0, 3.0],
+        ]
+    )
+    inf_est = np.array([120.0, 40.0, 20.0])
+    novos_est = np.array([30.0, 20.0, 10.0])
+
+    sec.carregar_estimativas(
+        obs,
+        infectados_est=inf_est,
+        novos_est=novos_est,
+        imunes_est=imunes_2d,
+    )
+
+    assert sec.ultima_observacao == obs
+    assert np.allclose(sec.infectados_est, inf_est)
+    assert np.allclose(sec.novos_est, novos_est)
+    assert np.allclose(sec.imunes_est, imunes_2d)
+    assert np.allclose(sec.imunes_est_total, np.array([60.0, 10.0, 6.0]))
+    assert np.allclose(
+        sec.suscetiveis_est,
+        cidade.pop - inf_est - np.array([60.0, 10.0, 6.0]),
+    )
+    assert np.allclose(sec.p_notif_atual, p_fixo)
+
+    # Re-observar o mesmo turno não duplica novos casos
+    sec.observar(obs)
+    assert np.allclose(sec.infectados_est, inf_est)
+
+    # Avançar para o próximo turno usa normalmente as estimativas carregadas
+    prop = sec.propor()
+    res = sec.executar(AlocacaoSaude(verba_saude=prop.pedido))
+    sec.observar(
+        ObservacaoSaude(
+            turno=3,
+            notificados=np.zeros(cidade.n),
+            p_notif=p_fixo,
+            posto=posto,
+        )
+    )
+    assert np.allclose(sec.infectados_est, np.maximum(0.0, inf_est - res.doses))
+
+    with pytest.raises(ValueError, match="Turno da proposta"):
+        sec.carregar_estimativas(
+            ObservacaoSaude(turno=4, notificados=np.zeros(cidade.n), p_notif=p_fixo, posto=posto),
+            proposta=prop,
+        )
