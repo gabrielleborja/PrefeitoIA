@@ -9,17 +9,11 @@ from src.environment.cidade import carregar_cidade
 from src.environment.fome import fome_media
 from src.environment.params import carregar_params
 from src.environment.state import estado_inicial
+from src.interface.mapa import CORES_REGIOES, ORDEM_REGIOES, criar_mapa_cidade, formatar_inteiro
 from src.utils import criar_rng
 
 
 CAMINHO_CIDADE = Path(__file__).resolve().parents[1] / "data" / "cidade_real.json"
-CORES_REGIOES = {
-    "vermelha": "#EF6964",
-    "laranja": "#F4A64E",
-    "verde": "#63C49A",
-    "azul": "#70A7F2",
-}
-ORDEM_REGIOES = ("vermelha", "laranja", "azul", "verde")
 PREFEITOS = {
     "reativo": "Reativo",
     "guloso": "Guloso",
@@ -62,16 +56,12 @@ ESTILOS = """
 """
 
 
-def _formatar_inteiro(valor: float) -> str:
-    return f"{valor:,.0f}".replace(",", ".")
-
-
 def _mostrar_regioes(cidade) -> None:
     for nome in ORDEM_REGIOES:
         indice = cidade.regioes.index(nome)
         bairros = cidade.regiao == indice
         quantidade = int(bairros.sum())
-        populacao = _formatar_inteiro(cidade.pop[bairros].sum())
+        populacao = formatar_inteiro(cidade.pop[bairros].sum())
         cor = CORES_REGIOES[nome]
         st.html(
             '<div class="prefeito-region">'
@@ -96,7 +86,7 @@ st.html(
 )
 
 resumo = st.empty()
-configuracao, panorama = st.columns([1, 1.1], gap="large")
+configuracao, panorama = st.columns([0.9, 1.5], gap="large")
 
 with configuracao:
     st.subheader("Prepare o cenário")
@@ -127,13 +117,25 @@ with configuracao:
             "prioridade": prioridade,
         }
 
-with panorama:
-    st.subheader("A cidade")
+    st.subheader("Regiões")
     st.caption(
         f"{cidade.n} bairros · {len(cidade.regioes)} regiões · "
-        f"{_formatar_inteiro(cidade.pop.sum())} habitantes"
+        f"{formatar_inteiro(cidade.pop.sum())} habitantes"
     )
     _mostrar_regioes(cidade)
+
+with panorama:
+    st.subheader("Mapa da cidade")
+    st.caption(
+        "Cada linha representa uma conexão entre bairros. "
+        "Passe o cursor para ver a população."
+    )
+    st.plotly_chart(
+        criar_mapa_cidade(cidade),
+        width="stretch",
+        config={"displayModeBar": False},
+        alt="Mapa da cidade com 13 bairros, prefeitura e conexões entre os nós.",
+    )
 
 if "configuracao_cenario" in st.session_state:
     escolha = st.session_state["configuracao_cenario"]
@@ -148,7 +150,7 @@ if "configuracao_cenario" in st.session_state:
         )
         turno, saldo, fome = st.columns(3)
         turno.metric("Turno", f"{estado.turno} / {params.turnos_max}")
-        saldo.metric("Saldo inicial", f"R$ {_formatar_inteiro(estado.saldo)}")
+        saldo.metric("Saldo inicial", f"R$ {formatar_inteiro(estado.saldo)}")
         fome.metric(
             "Fome média", f"{fome_media(estado, cidade):.1%}".replace(".", ",")
         )
