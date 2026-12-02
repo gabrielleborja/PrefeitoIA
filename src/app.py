@@ -124,23 +124,41 @@ with configuracao:
     )
     _mostrar_regioes(cidade)
 
+escolha = st.session_state.get("configuracao_cenario")
+estado = estado_inicial(cidade, params, criar_rng(escolha["seed"])) if escolha is not None else None
+
 with panorama:
     st.subheader("Mapa da cidade")
-    st.caption(
-        "Cada linha representa uma conexão entre bairros. "
-        "Passe o cursor para ver a população."
-    )
+    if estado is None:
+        camada = "regioes"
+        st.caption("Prepare o cenário para visualizar fome e doença em cada bairro.")
+    else:
+        camada = st.segmented_control(
+            "Visualizar",
+            options=["regioes", "fome", "doenca"],
+            default="regioes",
+            required=True,
+            format_func={
+                "regioes": "Regiões",
+                "fome": "Fome",
+                "doenca": "Doença",
+            }.__getitem__,
+        )
+        st.caption(
+            "As cores mostram o índice de fome ou a porcentagem de infectados por bairro. "
+            "Passe o cursor para ver os valores exatos."
+            if camada != "regioes"
+            else "Cada linha representa uma conexão entre bairros. "
+            "Passe o cursor para ver os dados de cada bairro."
+        )
     st.plotly_chart(
-        criar_mapa_cidade(cidade),
+        criar_mapa_cidade(cidade, estado, camada),
         width="stretch",
         config={"displayModeBar": False},
-        alt="Mapa da cidade com 13 bairros, prefeitura e conexões entre os nós.",
+        alt=f"Mapa da cidade com bairros coloridos por {camada}, prefeitura e conexões.",
     )
 
-if "configuracao_cenario" in st.session_state:
-    escolha = st.session_state["configuracao_cenario"]
-    estado = estado_inicial(cidade, params, criar_rng(escolha["seed"]))
-
+if estado is not None:
     with resumo.container():
         st.subheader("Cenário preparado")
         st.caption(
