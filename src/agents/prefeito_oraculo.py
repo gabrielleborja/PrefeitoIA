@@ -1,11 +1,8 @@
-import numpy as np
-
 from src.environment.notificacao import observacao_saude
 from src.environment.state import CityState
 
 from .planejador import PrefeitoPlanejadorBase
 from .prefeito_base import ContextoTurnoPrefeito, DecisaoPrefeito
-from .saude import SecretarioSaude
 from .secretario_base import SecretarioBase
 
 
@@ -15,54 +12,44 @@ class PrefeitoOraculo(PrefeitoPlanejadorBase):
     nome = "oraculo"
 
     def _preparar_secretario_saude(
-        self, state_ref: CityState, contexto: ContextoTurnoPrefeito
+        self, estado_ref: CityState, contexto: ContextoTurnoPrefeito
     ) -> SecretarioBase:
         if self._sec_saude is not None:
             return self._sec_saude
 
-        sec = SecretarioSaude(self.cidade, state_ref.params)
-        sec._cache_dist_rota = self._cache_dist_saude
+        sec = self._obter_secretario_saude_padrao(estado_ref.params)
         obs = observacao_saude(
-            state_ref, self.cidade, doses_anteriores=contexto.doses_aplicadas_anterior
+            estado_ref, self.cidade, doses_anteriores=contexto.doses_aplicadas_anterior
         )
-        sec.ultima_observacao = obs
-        sec.ultima_proposta = contexto.proposta_saude
-        sec._ultimo_turno_estimado = int(state_ref.turno)
-
         prop_s = contexto.proposta_saude
         n = self.cidade.n
-        sec._p_notif = prop_s.p_notif.copy() if prop_s.p_notif.size == n else obs.p_notif.copy()
-        sec._infectados_est = (
-            prop_s.infectados_est.copy() if prop_s.infectados_est.size == n else state_ref.I.copy()
-        )
-        sec._novos_est = (
-            prop_s.novos_est.copy() if prop_s.novos_est.size == n else np.zeros(n, dtype=float)
-        )
-        sec._imunes_est = state_ref.imunes.copy()
-        imunes_tot = (
-            sec._imunes_est.sum(axis=1)
-            if sec._imunes_est.ndim == 2 and sec._imunes_est.shape[1] > 0
-            else np.zeros(n, dtype=float)
-        )
-        sec._suscetiveis_est = (
-            prop_s.suscetiveis_est.copy()
-            if prop_s.suscetiveis_est.size == n
-            else np.maximum(0.0, self.cidade.pop - sec._infectados_est - imunes_tot)
+        sec.carregar_estimativas(
+            obs,
+            proposta=prop_s,
+            infectados_est=(
+                prop_s.infectados_est if prop_s.infectados_est.size == n else estado_ref.I
+            ),
+            novos_est=prop_s.novos_est if prop_s.novos_est.size == n else None,
+            imunes_est=estado_ref.imunes,
+            suscetiveis_est=(
+                prop_s.suscetiveis_est if prop_s.suscetiveis_est.size == n else None
+            ),
+            p_notif=prop_s.p_notif if prop_s.p_notif.size == n else obs.p_notif,
         )
         return sec
 
     def _estado_real_planejamento(self, contexto: ContextoTurnoPrefeito) -> CityState:
-        if contexto.state_real is None:
+        if contexto.estado_real is None:
             raise ValueError(
-                "PrefeitoOraculo requer `contexto.state_real` preenchido "
+                "PrefeitoOraculo requer `contexto.estado_real` preenchido "
                 "(use incluir_estado_real=True em criar_contexto_turno)."
             )
         params_ref = (
             contexto.params_reais
             if contexto.params_reais is not None
-            else contexto.state_real.params
+            else contexto.estado_real.params
         )
-        estado = contexto.state_real.clone(params=params_ref)
+        estado = contexto.estado_real.clone(params=params_ref)
         estado.saldo = float(contexto.saldo)
         estado.turno = int(contexto.turno)
         return estado
