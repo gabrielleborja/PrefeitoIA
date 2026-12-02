@@ -57,7 +57,7 @@ class EscolhaObra:
 
 @dataclass(frozen=True)
 class ContextoTurnoPrefeito:
-    """Estado público do turno passado ao prefeito (state_real só vai para o Oráculo)."""
+    """Estado público do turno passado ao prefeito (estado_real só vai para o Oráculo)."""
 
     turno: int
     turnos_max: int
@@ -70,7 +70,7 @@ class ContextoTurnoPrefeito:
     seguranca: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=int))
     notificados: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=float))
     doses_aplicadas_anterior: np.ndarray | None = None
-    state_real: CityState | None = None
+    estado_real: CityState | None = None
     params_reais: Any = None
 
     def __post_init__(self) -> None:
@@ -119,7 +119,7 @@ class DecisaoPrefeito:
 
 
 def criar_contexto_turno(
-    state: CityState,
+    estado: CityState,
     cidade: Cidade,
     proposta_alimentacao: PropostaAlimentacao,
     proposta_saude: PropostaSaude,
@@ -127,31 +127,31 @@ def criar_contexto_turno(
     doses_aplicadas_anterior: np.ndarray | None = None,
     incluir_estado_real: bool = False,
 ) -> ContextoTurnoPrefeito:
-    if state.fome.shape != (cidade.n,):
-        raise ValueError(f"state.fome deve ter shape ({cidade.n},), recebeu {state.fome.shape}")
-    if state.deposito.shape != (len(cidade.regioes),):
+    if estado.fome.shape != (cidade.n,):
+        raise ValueError(f"estado.fome deve ter shape ({cidade.n},), recebeu {estado.fome.shape}")
+    if estado.deposito.shape != (len(cidade.regioes),):
         raise ValueError(
-            f"state.deposito deve ter shape ({len(cidade.regioes)},), recebeu {state.deposito.shape}"
+            f"estado.deposito deve ter shape ({len(cidade.regioes)},), recebeu {estado.deposito.shape}"
         )
 
     return ContextoTurnoPrefeito(
-        turno=int(state.turno),
-        turnos_max=int(state.params.turnos_max),
-        saldo=float(state.saldo),
+        turno=int(estado.turno),
+        turnos_max=int(estado.params.turnos_max),
+        saldo=float(estado.saldo),
         proposta_alimentacao=proposta_alimentacao,
         proposta_saude=proposta_saude,
-        deposito=state.deposito.copy(),
-        posto=state.posto.copy(),
-        fome=state.fome.copy(),
-        seguranca=state.seguranca.copy(),
-        notificados=state.notificados.copy(),
+        deposito=estado.deposito.copy(),
+        posto=estado.posto.copy(),
+        fome=estado.fome.copy(),
+        seguranca=estado.seguranca.copy(),
+        notificados=estado.notificados.copy(),
         doses_aplicadas_anterior=(
             None
             if doses_aplicadas_anterior is None
             else np.asarray(doses_aplicadas_anterior, dtype=float).copy()
         ),
-        state_real=state if incluir_estado_real else None,
-        params_reais=state.params if incluir_estado_real else None,
+        estado_real=estado if incluir_estado_real else None,
+        params_reais=estado.params if incluir_estado_real else None,
     )
 
 
