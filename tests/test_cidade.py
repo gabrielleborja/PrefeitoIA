@@ -1,11 +1,11 @@
 import json
 from pathlib import Path
 
+import networkx as nx
 import numpy as np
 import pytest
 
-from src.environment.cidade import carregar_cidade
-
+from src.environment.cidade import carregar_cidade, montar_cidade
 
 CAMINHO_CIDADE_TESTE = Path(__file__).resolve().parents[1] / "data" / "cidade_teste.json"
 
@@ -190,3 +190,15 @@ def test_carrega_grafo_conectado_com_distancias_finitas():
     assert cidade.n == 3
     assert cidade.grafo.has_edge("N2", "S1")
     assert np.isfinite(cidade.D).all()
+
+def test_empate_na_mediana_fica_com_o_bairro_mais_populoso():
+    grafo = nx.Graph()
+    grafo.add_node("P", regiao=None, pop=0, pos=(0.0, 0.0))
+    grafo.add_node("B1", regiao="r", pop=1000, pos=(0.0, 100.0))  # menor, listado primeiro
+    grafo.add_node("B2", regiao="r", pop=5000, pos=(100.0, 100.0))
+    grafo.add_edge("P", "B1", weight=100.0)
+    grafo.add_edge("B1", "B2", weight=100.0)
+
+    cidade = montar_cidade(grafo)
+
+    assert cidade.ids[cidade.mediana[0]] == "B2"
