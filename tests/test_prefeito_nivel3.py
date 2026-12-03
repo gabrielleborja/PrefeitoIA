@@ -16,7 +16,7 @@ from src.agents.prefeito_reativo import PrefeitoReativo
 from src.environment.cidade import montar_cidade
 from src.environment.economia import passo_economia
 from src.environment.fome import aplicar_entregas, passo_fome
-from src.environment.instalacoes import construir_instalacao
+from src.environment.instalacoes import construir
 from src.environment.notificacao import calcular_p_notif, notificar, observacao_saude
 from src.environment.saude import passo_saude
 from src.environment.state import estado_inicial
@@ -66,14 +66,14 @@ def _simular_episodio_nivel3(
     inicializar_notificados: bool = False,
 ):
     rng = criar_rng(seed)
-    state = estado_inicial(cidade, params, rng)
+    estado = estado_inicial(cidade, params, rng)
     if fome_inicial is not None:
-        state.fome = fome_inicial.copy()
+        estado.fome = fome_inicial.copy()
     if I_inicial is not None:
-        state.I = I_inicial.copy()
-        state.S = np.maximum(0.0, cidade.pop - state.I)
+        estado.I = I_inicial.copy()
+        estado.S = np.maximum(0.0, cidade.pop - estado.I)
     if inicializar_notificados:
-        state.notificados = state.I * calcular_p_notif(state, cidade)
+        estado.notificados = estado.I * calcular_p_notif(estado, cidade)
 
     sec_alim = SecretarioAlimentacao(cidade, params)
     sec_saude = SecretarioSaude(cidade, params)
@@ -85,25 +85,26 @@ def _simular_episodio_nivel3(
     fomes = []
     infectados = []
     derrota = False
+    vitoria = False
 
     for t in range(n_turnos):
         if beta0_por_turno is not None:
-            state.params = replace(state.params, beta0=float(beta0_por_turno(t)))
+            estado.params = replace(estado.params, beta0=float(beta0_por_turno(t)))
 
         sec_alim.observar(
             ObservacaoAlimentacao(
-                turno=state.turno,
-                fome=state.fome.copy(),
-                seguranca=state.seguranca.copy(),
-                deposito=state.deposito.copy(),
+                turno=estado.turno,
+                fome=estado.fome.copy(),
+                seguranca=estado.seguranca.copy(),
+                deposito=estado.deposito.copy(),
             )
         )
-        sec_saude.observar(observacao_saude(state, cidade, doses_anteriores=doses_ant))
+        sec_saude.observar(observacao_saude(estado, cidade, doses_anteriores=doses_ant))
         prop_alim = sec_alim.propor()
         prop_saude = sec_saude.propor()
 
         ctx = criar_contexto_turno(
-            state,
+            estado,
             cidade,
             prop_alim,
             prop_saude,
@@ -114,32 +115,31 @@ def _simular_episodio_nivel3(
         decisoes.append(decisao)
 
         if decisao.obra is not None:
-            construir_instalacao(
-                state,
+            construir(
+                estado,
                 cidade,
                 decisao.obra.tipo,
                 decisao.obra.regiao,
-                debitar_saldo=True,
             )
 
         res_alim = sec_alim.executar(decisao.alocacao_alimentacao)
         res_saude = sec_saude.executar(decisao.alocacao_saude)
 
-        aplicar_entregas(state, cidade, res_alim.cestas)
-        passo_fome(state, cidade)
-
-        novos, doses_ef = passo_saude(state, cidade, res_saude.doses)
-        notificar(state, cidade, novos)
+        novos, doses_ef = passo_saude(estado, cidade, res_saude.doses)
+        notificar(estado, cidade, novos)
         doses_ant = doses_ef
 
-        p_atual = state.params
+        aplicar_entregas(estado, cidade, res_alim.cestas)
+        passo_fome(estado, cidade)
+
+        p_atual = estado.params
         economia = passo_economia(
-            state,
+            estado,
             cidade,
             gasto_alimentacao=res_alim.gasto_total,
             gasto_saude=res_saude.gasto_total,
         )
-        state.turno += 1
+        estado.turno += 1
 
         f_media = economia.fome_media
         i_total = economia.infectados_reais
@@ -147,18 +147,22 @@ def _simular_episodio_nivel3(
         infectados.append(i_total)
         if (
             f_media > p_atual.fome_max + 1e-9
-            or i_total >= p_atual.infectados_max
-            or state.saldo < 0
+            or i_total > p_atual.infectados_max + 1e-9
+            or estado.saldo < -1e-9
         ):
             derrota = True
             break
+        if i_total <= 1e-9:
+            vitoria = True
+            break
 
     return {
-        "state": state,
+        "estado": estado,
         "decisoes": decisoes,
         "fomes": fomes,
         "infectados": infectados,
         "derrota": derrota,
+        "vitoria": vitoria,
     }
 
 
@@ -178,10 +182,10 @@ def test_nivel3_validacoes_e_observabilidade_parcial_estrita():
         assert not hasattr(n3_publico.params_publicos, campo_oculto)
 
     rng = criar_rng(31)
-    state = estado_inicial(cidade, params, rng)
-    state.I = np.array([200.0, 120.0, 80.0])
-    state.S = cidade.pop - state.I
-    state.notificados = state.I * calcular_p_notif(state, cidade)
+    estado = estado_inicial(cidade, params, rng)
+    estado.I = np.array([200.0, 120.0, 80.0])
+    estado.S = cidade.pop - estado.I
+    estado.notificados = estado.I * calcular_p_notif(estado, cidade)
 
     sec_alim = SecretarioAlimentacao(cidade, params)
     sec_saude = SecretarioSaude(cidade, params)
@@ -190,21 +194,21 @@ def test_nivel3_validacoes_e_observabilidade_parcial_estrita():
     for _ in range(5):
         sec_alim.observar(
             ObservacaoAlimentacao(
-                turno=state.turno,
-                fome=state.fome.copy(),
-                seguranca=state.seguranca.copy(),
-                deposito=state.deposito.copy(),
+                turno=estado.turno,
+                fome=estado.fome.copy(),
+                seguranca=estado.seguranca.copy(),
+                deposito=estado.deposito.copy(),
             )
         )
-        sec_saude.observar(observacao_saude(state, cidade, doses_anteriores=doses_ant))
+        sec_saude.observar(observacao_saude(estado, cidade, doses_anteriores=doses_ant))
         prop_a = sec_alim.propor()
         prop_s = sec_saude.propor()
 
         ctx_pub = criar_contexto_turno(
-            state, cidade, prop_a, prop_s, doses_aplicadas_anterior=doses_ant, incluir_estado_real=False
+            estado, cidade, prop_a, prop_s, doses_aplicadas_anterior=doses_ant, incluir_estado_real=False
         )
         ctx_real = criar_contexto_turno(
-            state, cidade, prop_a, prop_s, doses_aplicadas_anterior=doses_ant, incluir_estado_real=True
+            estado, cidade, prop_a, prop_s, doses_aplicadas_anterior=doses_ant, incluir_estado_real=True
         )
 
         dec_pub = n3_publico.decidir(ctx_pub)
@@ -222,12 +226,12 @@ def test_nivel3_validacoes_e_observabilidade_parcial_estrita():
 
         res_a = sec_alim.executar(dec_pub.alocacao_alimentacao)
         res_s = sec_saude.executar(dec_pub.alocacao_saude)
-        aplicar_entregas(state, cidade, res_a.cestas)
-        passo_fome(state, cidade)
-        novos, doses_ef = passo_saude(state, cidade, res_s.doses)
-        notificar(state, cidade, novos)
+        novos, doses_ef = passo_saude(estado, cidade, res_s.doses)
+        notificar(estado, cidade, novos)
         doses_ant = doses_ef
-        state.turno += 1
+        aplicar_entregas(estado, cidade, res_a.cestas)
+        passo_fome(estado, cidade)
+        estado.turno += 1
 
 
 def test_nivel3_reativo_nos_3_primeiros_turnos_e_planejamento_no_turno_4():
@@ -397,3 +401,46 @@ def test_nivel3_autonomo_supera_reativo_e_suporta_clone_e_reset():
     assert n3_autonomo.historico_erros == ()
     assert n3_autonomo.ultima_decisao is None
     assert len(clone.historico_erros) == 8
+
+
+def test_nivel3_estima_acoplamento_fome_com_ordem_saude_antes_da_fome():
+    cidade = _cidade_multi_regiao()
+    params = params_reais(
+        beta0=0.20,
+        acoplamento_fome=1.8,
+        contagio_vizinhos=0.12,
+        saldo_inicial=25000.0,
+        arrecadacao_base=6000.0,
+        infectados_max=25000.0,
+        turnos_max=30,
+        preco_med=10.0,
+        custo_km=2.0,
+    )
+    # Fome variada entre bairros para identificabilidade de c com entregas ocorrendo nos turnos
+    fome_ini = np.array([0.55, 0.15, 0.50, 0.10, 0.45, 0.20])
+    I_ini = np.array([180.0, 150.0, 160.0, 130.0, 140.0, 120.0])
+
+    n3 = PrefeitoNivel3(
+        cidade,
+        params,
+        horizonte=3,
+        fator_esquecimento=0.88,
+        beta0_inicial=0.35,
+        acoplamento_fome_inicial=0.3,
+    )
+    res = _simular_episodio_nivel3(
+        cidade,
+        params,
+        n3,
+        seed=42,
+        n_turnos=16,
+        vincular_secretarios=False,
+        fome_inicial=fome_ini,
+        I_inicial=I_ini,
+        inicializar_notificados=True,
+    )
+
+    assert not res["derrota"]
+    ultimo = n3.historico_erros[-1]
+    assert ultimo.beta0_est == pytest.approx(params.beta0, abs=0.05)
+    assert ultimo.acoplamento_fome_est == pytest.approx(params.acoplamento_fome, abs=0.35)
