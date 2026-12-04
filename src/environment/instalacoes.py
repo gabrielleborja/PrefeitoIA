@@ -154,6 +154,3 @@ def regioes_com_deposito(estado: CityState, cidade: Cidade) -> frozenset[str]:
 def regioes_com_posto(estado: CityState, cidade: Cidade) -> frozenset[str]:
     return regioes_com_instalacao(estado, cidade, "posto")
 
-
-# Alias temporário de compatibilidade até a branch da P4 atualizar test_economia.py.
-construir_instalacao = construir
