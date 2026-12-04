@@ -36,9 +36,9 @@ def passo_economia(
     """Aplica arrecadação, gastos efetivos e manutenção ao saldo.
 
     Deve ser chamado depois das entregas, da doença e de uma eventual construção.
-    A obra já é debitada por ``construir_instalacao`` e não entra novamente aqui.
-    Mantém a fórmula de caos já usada pelo planejador, normalizada pelos
-    limites de derrota. O saldo pode ficar negativo para a checagem de falência.
+    A obra já é debitada por ``construir`` e não entra novamente aqui.
+    O caos é normalizado pelos limites de derrota, como na especificação.
+    O saldo pode ficar negativo para a checagem de falência
     """
     gasto_alimentacao = float(gasto_alimentacao)
     gasto_saude = float(gasto_saude)

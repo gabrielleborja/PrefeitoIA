@@ -5,7 +5,7 @@ from src.agents.planejador import simular_passo_turno_padrao
 from src.agents.prefeito_base import EscolhaObra
 from src.agents.propostas import AlocacaoAlimentacao, AlocacaoSaude
 from src.environment.economia import passo_economia
-from src.environment.instalacoes import construir_instalacao
+from src.environment.instalacoes import construir
 from src.environment.state import estado_inicial
 from src.utils import criar_rng
 from tests.helpers import cidade_teste_real, params_reais
@@ -64,7 +64,7 @@ def test_economia_nao_debita_obra_duas_vezes_e_preserva_falencia():
     estado.fome.fill(0.0)
     estado.I.fill(0.0)
 
-    obra = construir_instalacao(estado, cidade, "deposito", "norte")
+    obra = construir(estado, cidade, "deposito", "norte")
     assert obra.custo == pytest.approx(24000.0)
     assert estado.saldo == pytest.approx(1000.0)
 
