@@ -8,9 +8,8 @@ import streamlit as st
 from src.environment.cidade import carregar_cidade
 from src.environment.fome import fome_media
 from src.environment.params import carregar_params
-from src.environment.state import estado_inicial
 from src.interface.mapa import CORES_REGIOES, ORDEM_REGIOES, criar_mapa_cidade, formatar_inteiro
-from src.utils import criar_rng
+from src.interface.simulacao import criar_ambiente
 
 
 CAMINHO_CIDADE = Path(__file__).resolve().parents[1] / "data" / "cidade_real.json"
@@ -24,6 +23,13 @@ ALGORITMOS = {"astar": "A*", "ucs": "UCS", "bfs": "BFS"}
 PRIORIDADES = {
     "mais_proximos": "Mais próximos",
     "mais_infectados": "Mais infectados",
+}
+MENSAGENS_FIM = {
+    "fome": "A cidade perdeu: a fome média passou do limite.",
+    "infectados": "A cidade perdeu: o total de infectados passou do limite.",
+    "saldo": "A cidade perdeu: o saldo ficou negativo.",
+    "tempo": "A cidade perdeu: o prazo terminou antes de erradicar a doença.",
+    "vitoria": "Vitória: a doença foi erradicada da cidade.",
 }
 
 ESTILOS = """
@@ -107,15 +113,25 @@ with configuracao:
             options=list(PRIORIDADES),
             format_func=PRIORIDADES.__getitem__,
         )
-        preparar = st.form_submit_button("Preparar cenário", type="primary")
+        preparar = st.form_submit_button(
+            "Reiniciar cenário" if "ambiente" in st.session_state else "Preparar cenário",
+            type="secondary" if "ambiente" in st.session_state else "primary",
+        )
 
     if preparar:
-        st.session_state["configuracao_cenario"] = {
+        escolha = {
             "prefeito": prefeito,
             "seed": int(seed),
             "algoritmo": algoritmo,
             "prioridade": prioridade,
         }
+        st.session_state["ambiente"] = criar_ambiente(cidade, params, **escolha)
+        st.session_state["configuracao_cenario"] = escolha
+        st.rerun()
+
+    ambiente = st.session_state.get("ambiente")
+    if ambiente is not None:
+        cidade = ambiente.cidade
 
     st.subheader("Regiões")
     st.caption(
@@ -125,7 +141,7 @@ with configuracao:
     _mostrar_regioes(cidade)
 
 escolha = st.session_state.get("configuracao_cenario")
-estado = estado_inicial(cidade, params, criar_rng(escolha["seed"])) if escolha is not None else None
+estado = ambiente.estado if ambiente is not None else None
 
 with panorama:
     st.subheader("Mapa da cidade")
@@ -160,16 +176,24 @@ with panorama:
 
 if estado is not None:
     with resumo.container():
-        st.subheader("Cenário preparado")
+        st.subheader("Estado do cenário")
         st.caption(
             f"{PREFEITOS[escolha['prefeito']]} · seed {escolha['seed']} · "
             f"busca {ALGORITMOS[escolha['algoritmo']]} · "
             f"Saúde: {PRIORIDADES[escolha['prioridade']].lower()}"
         )
-        turno, saldo, fome = st.columns(3)
-        turno.metric("Turno", f"{estado.turno} / {params.turnos_max}")
-        saldo.metric("Saldo inicial", f"R$ {formatar_inteiro(estado.saldo)}")
+        if st.button("Avançar turno", type="primary", disabled=ambiente.fim is not None):
+            ambiente.step()
+            st.rerun()
+        turno, saldo, fome, infectados = st.columns(4)
+        turno.metric("Turno", f"{estado.turno} / {estado.params.turnos_max}")
+        saldo.metric("Saldo", f"R$ {formatar_inteiro(estado.saldo)}")
         fome.metric(
             "Fome média", f"{fome_media(estado, cidade):.1%}".replace(".", ",")
         )
+        infectados.metric("Infectados reais", formatar_inteiro(estado.I.sum()))
+        if ambiente.fim == "vitoria":
+            st.success(MENSAGENS_FIM[ambiente.fim])
+        elif ambiente.fim is not None:
+            st.error(MENSAGENS_FIM[ambiente.fim])
         st.divider()
