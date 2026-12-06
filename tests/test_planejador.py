@@ -353,7 +353,7 @@ def test_planejador_obras_enxerga_posto_em_horizonte_para_conter_epidemia():
         arrecadacao_base=3000.0,
         beta0=0.45,
         acoplamento_fome=0.5,
-        custo_km=20.0,
+        custo_km=40.0,
         preco_med=5.0,
         base_obra=6000.0,
         obra_por_hab=0.4,

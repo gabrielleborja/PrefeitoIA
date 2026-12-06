@@ -240,6 +240,11 @@ class SecretarioSaude(
         orcamento_transporte: float,
     ) -> ResultadoRota:
         custo_km = self.params.custo_km
+        # A ordem de prioridade só vale quando falta verba, senão a rota fica mais longa que a prevista e os bairros mais distantes ficam sem doses
+        alvos = set(alvos_ordenados) - {origem}
+        if alvos and custo_km * self._distancia_rota_cached(origem, alvos) <= orcamento_transporte + _TOL:
+            rota_prevista = self._calcular_rota_nn(origem, sorted(alvos), self.algoritmo_busca)
+            alvos_ordenados = [b for b in dict.fromkeys(rota_prevista.caminho) if b in alvos]
         if self._calculador_rota is None:
             return rota_limitada_por_orcamento(
                 self.cidade.grafo,

@@ -23,6 +23,7 @@ from src.environment.state import CityState, estado_inicial
 from src.utils import criar_rng
 
 TOLERANCIA = 1e-9
+LIMITE_ERRADICACAO = 1.0  # menos de 1 infectado na cidade = doença erradicada
 
 @dataclass
 class ResultadoTurno:
@@ -35,8 +36,7 @@ class ResultadoTurno:
 
 
 def verificar_fim(estado: CityState, economia: ResultadoEconomia) -> str | None:
-    """Vê jogo acabou e porque
-      Derrota tem prioridade sobre vitória."""
+    """Vê se o jogo acabou e por quê. Derrota tem prioridade sobre vitória."""
     p = estado.params
 
     if economia.fome_media > p.fome_max + TOLERANCIA:
@@ -46,7 +46,7 @@ def verificar_fim(estado: CityState, economia: ResultadoEconomia) -> str | None:
     if estado.saldo < -TOLERANCIA:
         return "saldo"
 
-    if economia.infectados_reais <= TOLERANCIA:
+    if economia.infectados_reais < LIMITE_ERRADICACAO:
         return "vitoria"
 
     if estado.turno >= p.turnos_max:
@@ -123,6 +123,9 @@ class Ambiente:
         # Oráculo e nível 3 simulam com cópias dos secretários
         if hasattr(prefeito, "vincular_secretarios"):
             prefeito.vincular_secretarios(self.sec_alim, self.sec_saude)
+
+        # Os casos iniciais são notificados como se tivessem acabado de surgir (sem isso a saúde começa estimando zero infectados)
+        notificar(self.estado, cidade, self.estado.I)
 
         self.doses_anteriores: np.ndarray | None = None
         self.historico: list[dict] = []
