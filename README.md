@@ -14,33 +14,94 @@
 ## Descrição do Projeto
 [Descreva aqui em 1 ou 2 parágrafos a proposta do projeto e as tecnologias utilizadas para seu desenvolvimento]
 
+## Como Funciona
+ 
+### Os agentes
+ 
+| Agente | O que faz |
+|---|---|
+| Secretário da Saúde | Estima os infectados a partir dos casos notificados, pede verba por região e distribui as doses |
+| Secretário da Alimentação | Escolhe os bairros, calcula as cestas e monta a rota de entrega com custo mínimo |
+| Prefeito reativo | Atende primeiro o mínimo da fome e manda o resto para a saúde, sem planejar |
+| Prefeito guloso | Igual ao reativo, mas constrói a obra com menor tempo de retorno do investimento (*payback*) |
+| Prefeito oráculo | Conhece os parâmetros reais e simula o futuro em cópias do ambiente antes de decidir; serve de referência |
+| Prefeito nível 3 | Planeja como o oráculo, mas estima por regressão os parâmetros da doença que não conhece |
+ 
+### Um turno
+ 
+1. Os secretários observam a cidade, atualizam as estimativas e enviam as propostas.
+2. O prefeito divide a verba e decide se constrói alguma obra.
+3. Os secretários executam: entregam as cestas e aplicam as doses.
+4. A cidade evolui: contágio, cura, fim da imunidade, fome e economia (arrecadação cai com o caos).
+5. O ambiente verifica vitória ou derrota e registra o turno no histórico.
+ 
+Os parâmetros do jogo (contágio, preços, limites de derrota, número de turnos) ficam em `config/default.yaml`.
+ 
 ## Guia de Instalação e Execução
-[Descreva os passos para instalação e execução do projeto. Inclua um passo a passo claro de como utilizar a proposta desenvolvida. Veja o exemplo abaixo.]
-
+ 
 ### 1. Instalação das Dependências
-Certifique-se de ter o **Python 3.x** instalado. Clone o repositório e instale as bibliotecas listadas no `requirements.txt`:
-
+ 
+É preciso ter o **Python 3.10 ou superior**. Clone o repositório e instale as bibliotecas do `requirements.txt`:
+ 
 ```bash
 # Clone o repositório
-git clone [https://github.com/usuario/nome-do-repo.git](https://github.com/usuario/nome-do-repo.git)
-
+git clone https://github.com/gabrielleborja/PrefeitoIA.git
+ 
 # Entre na pasta do projeto
-cd nome-do-repo
-
+cd PrefeitoIA
+ 
 # Instale as dependências
 pip install -r requirements.txt
-````
-
+```
+ 
 ### 2. Como Executar
-
-Execute o comando abaixo no terminal para iniciar o servidor local:
-
+ 
+Todos os comandos são rodados a partir da raiz do projeto.
+ 
+**Testes automáticos**
+ 
 ```bash
-# Exemplo para Streamlit
-streamlit run src/app.py
+pytest
+```
+ 
+**Experimentos:** roda os quatro prefeitos em várias seeds e salva os resultados em CSV.
+ 
+```bash
+# Rodada completa: 4 prefeitos x 30 seeds na cidade real (3 a 4 minutos)
+python -m src.experiments.run
+ 
+# Rodada rápida, para conferir
+python -m src.experiments.run --seeds 2
+ 
+# Escolhendo prefeitos e cidade
+python -m src.experiments.run --prefeitos reativo guloso --cidade data/cidade_teste.json
+```
+ 
+Os resultados ficam na pasta `resultados/`:
+ 
+* `episodios.csv`: uma linha por prefeito e seed, com o motivo do fim, se venceu, infectados acumulados, fome máxima, saldo final, gastos, obras e, para o nível 3, os parâmetros estimados.
+* `turnos.csv`: o histórico completo, uma linha por turno de cada episódio.
+ 
+Para ver quantas vezes cada prefeito terminou de cada jeito:
+ 
+```bash
+python -c "import pandas as pd; e = pd.read_csv('resultados/episodios.csv'); print(pd.crosstab(e['prefeito'], e['fim']))"
 ```
 
-Se necessário, especifique a porta ou url de acesso, ex.: http://localhost:8501
+**Interface**:
+
+## Estrutura dos Arquivos
+ 
+* `src/environment/`: o ambiente. Estado da cidade, dinâmica da doença e da fome, notificação, instalações, economia e o loop do turno (`ambiente.py`).
+* `src/agents/`: os secretários, os quatro prefeitos e o planejador usado pelo oráculo e pelo nível 3.
+* `src/algorithms/`: busca em grafos (BFS, UCS, A\*), rotas de entrega e a regressão do nível 3.
+* `src/experiments/`: o script de experimentos (`run.py`).
+* `config/`: parâmetros do jogo (`default.yaml`).
+* `data/`: as cidades em JSON. `cidade_real.json` é a cidade do jogo; `cidade_teste.json` é uma cidade de 3 bairros usada nos testes.
+* `tests/`: testes automáticos (pytest).
+* `notebooks/`: análises dos experimentos.
+* `assets/`: imagens e gráficos de resultados.
+
 
 ## Estrutura dos Arquivos
 
