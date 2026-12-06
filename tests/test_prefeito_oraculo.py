@@ -9,14 +9,15 @@ from src.agents.prefeito_base import criar_contexto_turno
 from src.agents.prefeito_guloso import PrefeitoGuloso
 from src.agents.prefeito_oraculo import PrefeitoOraculo
 from src.agents.prefeito_reativo import PrefeitoReativo
-from src.environment.cidade import montar_cidade
-from src.environment.fome import aplicar_entregas, fome_media, passo_fome
-from src.environment.instalacoes import construir_instalacao, custo_manutencao_turno
+from src.environment.cidade import carregar_cidade, montar_cidade
+from src.environment.economia import passo_economia
+from src.environment.fome import aplicar_entregas, passo_fome
+from src.environment.instalacoes import construir
 from src.environment.notificacao import notificar, observacao_saude
 from src.environment.saude import passo_saude
 from src.environment.state import estado_inicial
 from src.utils import criar_rng
-from tests.helpers import cidade_teste_real, params_reais
+from tests.helpers import RAIZ, cidade_teste_real, params_reais
 
 
 def _cidade_duas_regioes_distantes():
@@ -49,12 +50,12 @@ def _simular_episodio(
     vincular_secretarios_no_oraculo: bool = True,
 ):
     rng = criar_rng(seed)
-    state = estado_inicial(cidade, params, rng)
+    estado = estado_inicial(cidade, params, rng)
     if fome_inicial is not None:
-        state.fome = fome_inicial.copy()
+        estado.fome = fome_inicial.copy()
     if I_inicial is not None:
-        state.I = I_inicial.copy()
-        state.S = np.maximum(0.0, cidade.pop - state.I)
+        estado.I = I_inicial.copy()
+        estado.S = np.maximum(0.0, cidade.pop - estado.I)
 
     sec_alim = SecretarioAlimentacao(cidade, params)
     sec_saude = SecretarioSaude(cidade, params)
@@ -66,22 +67,23 @@ def _simular_episodio(
     fomes = []
     infectados = []
     derrota = False
+    vitoria = False
 
     for _ in range(n_turnos):
         sec_alim.observar(
             ObservacaoAlimentacao(
-                turno=state.turno,
-                fome=state.fome.copy(),
-                seguranca=state.seguranca.copy(),
-                deposito=state.deposito.copy(),
+                turno=estado.turno,
+                fome=estado.fome.copy(),
+                seguranca=estado.seguranca.copy(),
+                deposito=estado.deposito.copy(),
             )
         )
-        sec_saude.observar(observacao_saude(state, cidade, doses_anteriores=doses_ant))
+        sec_saude.observar(observacao_saude(estado, cidade, doses_anteriores=doses_ant))
         prop_alim = sec_alim.propor()
         prop_saude = sec_saude.propor()
 
         ctx = criar_contexto_turno(
-            state,
+            estado,
             cidade,
             prop_alim,
             prop_saude,
@@ -91,59 +93,54 @@ def _simular_episodio(
         decisao = prefeito.decidir(ctx)
 
         if decisao.obra is not None:
-            construir_instalacao(
-                state,
+            construir(
+                estado,
                 cidade,
                 decisao.obra.tipo,
                 decisao.obra.regiao,
-                debitar_saldo=True,
             )
-            obras_construidas.append((state.turno, decisao.obra.tipo, decisao.obra.regiao))
+            obras_construidas.append((estado.turno, decisao.obra.tipo, decisao.obra.regiao))
 
-        manut = custo_manutencao_turno(state, cidade)
         res_alim = sec_alim.executar(decisao.alocacao_alimentacao)
         res_saude = sec_saude.executar(decisao.alocacao_saude)
 
-        aplicar_entregas(state, cidade, res_alim.cestas)
-        passo_fome(state, cidade)
-        f_media = fome_media(state, cidade)
-
-        novos, doses_ef = passo_saude(state, cidade, res_saude.doses)
-        notificar(state, cidade, novos)
+        novos, doses_ef = passo_saude(estado, cidade, res_saude.doses)
+        notificar(estado, cidade, novos)
         doses_ant = doses_ef
 
-        i_total = float(state.I.sum())
-        caos = float(
-            np.clip(
-                params.peso_fome * (f_media / max(params.fome_max, 1e-6))
-                + params.peso_saude * (i_total / max(params.infectados_max, 1.0)),
-                0.0,
-                1.0,
-            )
-        )
-        arrecadacao = params.arrecadacao_base * (1.0 - caos)
-        state.saldo = max(
-            0.0,
-            state.saldo
-            - res_alim.gasto_total
-            - res_saude.gasto_total
-            - manut
-            + arrecadacao,
-        )
-        state.turno += 1
+        aplicar_entregas(estado, cidade, res_alim.cestas)
+        passo_fome(estado, cidade)
 
+        economia = passo_economia(
+            estado,
+            cidade,
+            gasto_alimentacao=res_alim.gasto_total,
+            gasto_saude=res_saude.gasto_total,
+        )
+        estado.turno += 1
+
+        f_media = economia.fome_media
+        i_total = economia.infectados_reais
         fomes.append(f_media)
         infectados.append(i_total)
-        if f_media > params.fome_max + 1e-9 or i_total >= params.infectados_max:
+        if (
+            f_media > params.fome_max + 1e-9
+            or i_total > params.infectados_max + 1e-9
+            or estado.saldo < -1e-9
+        ):
             derrota = True
+            break
+        if i_total <= 1e-9:
+            vitoria = True
             break
 
     return {
-        "state": state,
+        "estado": estado,
         "obras": obras_construidas,
         "fomes": fomes,
         "infectados": infectados,
         "derrota": derrota,
+        "vitoria": vitoria,
     }
 
 
@@ -158,32 +155,32 @@ def test_oraculo_validacoes_isolamento_clone_e_reset():
     assert oraculo.nome == "oraculo"
     assert oraculo.horizonte == 4
 
-    state = estado_inicial(cidade, params, criar_rng(7))
-    state.turno = 1
+    estado = estado_inicial(cidade, params, criar_rng(7))
+    estado.turno = 1
     sec_alim = SecretarioAlimentacao(cidade, params)
     sec_saude = SecretarioSaude(cidade, params)
     sec_alim.observar(
         ObservacaoAlimentacao(
             turno=1,
-            fome=state.fome.copy(),
-            seguranca=state.seguranca.copy(),
-            deposito=state.deposito.copy(),
+            fome=estado.fome.copy(),
+            seguranca=estado.seguranca.copy(),
+            deposito=estado.deposito.copy(),
         )
     )
-    sec_saude.observar(observacao_saude(state, cidade))
+    sec_saude.observar(observacao_saude(estado, cidade))
     prop_alim = sec_alim.propor()
     prop_saude = sec_saude.propor()
 
     ctx_sem_real = criar_contexto_turno(
-        state, cidade, prop_alim, prop_saude, incluir_estado_real=False
+        estado, cidade, prop_alim, prop_saude, incluir_estado_real=False
     )
-    with pytest.raises(ValueError, match="state_real"):
+    with pytest.raises(ValueError, match="estado_real"):
         oraculo.decidir(ctx_sem_real)
 
-    I_antes = state.I.copy()
-    saldo_antes = state.saldo
+    I_antes = estado.I.copy()
+    saldo_antes = estado.saldo
     ctx_real = criar_contexto_turno(
-        state, cidade, prop_alim, prop_saude, incluir_estado_real=True
+        estado, cidade, prop_alim, prop_saude, incluir_estado_real=True
     )
     decisao = oraculo.decidir(ctx_real)
 
@@ -191,8 +188,8 @@ def test_oraculo_validacoes_isolamento_clone_e_reset():
     assert decisao.diagnostico["estrategia"] == "oraculo"
     assert decisao.diagnostico["horizonte_usado"] == 4
     assert len(decisao.diagnostico["opcoes_obras_avaliadas"]) >= 1
-    assert np.array_equal(state.I, I_antes)
-    assert state.saldo == pytest.approx(saldo_antes)
+    assert np.array_equal(estado.I, I_antes)
+    assert estado.saldo == pytest.approx(saldo_antes)
     assert sec_alim.ultimo_resultado is None
     assert sec_saude.ultimo_resultado is None
 
@@ -231,8 +228,8 @@ def test_oraculo_joga_episodio_completo_com_e_sem_secretarios_vinculados():
 
     assert not res_vinc["derrota"]
     assert not res_auto["derrota"]
-    assert res_vinc["state"].turno == 8
-    assert res_auto["state"].turno == 8
+    assert res_vinc["estado"].turno == 8
+    assert res_auto["estado"].turno == 8
     assert max(res_vinc["fomes"]) <= params.fome_max + 1e-9
     assert max(res_auto["fomes"]) <= params.fome_max + 1e-9
 
@@ -287,3 +284,19 @@ def test_oraculo_supera_reativo_e_toma_decisao_estrategica_que_guloso_nao_ve():
     assert any(tipo == "posto" and reg == "distante" for _, tipo, reg in res_oraculo["obras"])
     assert res_oraculo["infectados"][-1] <= res_reativo["infectados"][-1] + 1e-6
     assert res_oraculo["infectados"][-1] <= res_guloso["infectados"][-1] + 1e-6
+
+
+def test_oraculo_integra_com_cidade():
+    cidade_real = carregar_cidade(RAIZ / "data" / "cidade_real.json")
+    params = params_reais()
+    res = _simular_episodio(
+        cidade_real,
+        params,
+        PrefeitoOraculo(cidade_real, params, horizonte=3),
+        seed=42,
+        n_turnos=4,
+        vincular_secretarios_no_oraculo=False,
+    )
+    assert len(res["fomes"]) == 4
+    assert res["estado"].turno == 4
+    assert not res["derrota"]

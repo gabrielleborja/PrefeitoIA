@@ -16,7 +16,7 @@ from src.agents.propostas import (
     PropostaSaude,
     PropostaSaudeRegiao,
 )
-from src.environment.instalacoes import construir_instalacao
+from src.environment.instalacoes import construir
 from src.environment.state import estado_inicial
 from src.utils import criar_rng
 from tests.helpers import cidade_teste_real, params_reais
@@ -151,12 +151,12 @@ def test_reativo_saldo_zero_e_propostas_zeradas():
 def test_integracao_criar_contexto_turno_e_observabilidade_parcial():
     params = params_reais()
     cidade = cidade_teste_real()
-    state = estado_inicial(cidade, params, criar_rng(7))
-    construir_instalacao(state, cidade, "deposito", "norte")
+    estado = estado_inicial(cidade, params, criar_rng(7))
+    construir(estado, cidade, "deposito", "norte")
 
-    prop_alim, prop_saude = _criar_propostas(turno=state.turno)
-    ctx_publico = criar_contexto_turno(state, cidade, prop_alim, prop_saude)
-    assert ctx_publico.state_real is None
+    prop_alim, prop_saude = _criar_propostas(turno=estado.turno)
+    ctx_publico = criar_contexto_turno(estado, cidade, prop_alim, prop_saude)
+    assert ctx_publico.estado_real is None
     assert ctx_publico.params_reais is None
     assert np.array_equal(ctx_publico.deposito, np.array([True, False]))
     assert np.array_equal(ctx_publico.posto, np.array([False, False]))
@@ -170,9 +170,9 @@ def test_integracao_criar_contexto_turno_e_observabilidade_parcial():
     assert decisao.gasto_planejado_total <= ctx_publico.saldo + 1e-9
 
     ctx_oraculo = criar_contexto_turno(
-        state, cidade, prop_alim, prop_saude, incluir_estado_real=True
+        estado, cidade, prop_alim, prop_saude, incluir_estado_real=True
     )
-    assert ctx_oraculo.state_real is state
+    assert ctx_oraculo.estado_real is estado
     assert ctx_oraculo.params_reais is params
 
 

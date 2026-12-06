@@ -59,53 +59,53 @@ def custo_manutencao_regiao(cidade: Cidade, params: Params, tipo: str, regiao: s
     return float(params.base_manut + params.manut_por_hab * populacao_regiao(cidade, regiao))
 
 
-def custo_manutencao_turno(state: CityState, cidade: Cidade) -> float:
+def custo_manutencao_turno(estado: CityState, cidade: Cidade) -> float:
     total = 0.0
     for tipo in TIPOS_INSTALACAO:
-        for idx in np.flatnonzero(getattr(state, tipo)):
-            total += custo_manutencao_regiao(cidade, state.params, tipo, int(idx))
+        for idx in np.flatnonzero(getattr(estado, tipo)):
+            total += custo_manutencao_regiao(cidade, estado.params, tipo, int(idx))
     return float(total)
 
 
 def _preparar_construcao(
-    state: CityState, cidade: Cidade, tipo: str, regiao: str | int
+    estado: CityState, cidade: Cidade, tipo: str, regiao: str | int
 ) -> tuple[TipoInstalacao, int, str, float]:
     tipo_valido = _validar_tipo(tipo)
     idx, nome_reg = _indice_e_nome_regiao(cidade, regiao)
-    if getattr(state, tipo_valido)[idx]:
+    if getattr(estado, tipo_valido)[idx]:
         raise ValueError(f"Região {nome_reg!r} já possui {tipo_valido}.")
 
-    custo = custo_construcao(cidade, state.params, tipo_valido, idx)
-    if float(state.saldo) + _TOL < custo:
+    custo = custo_construcao(cidade, estado.params, tipo_valido, idx)
+    if float(estado.saldo) + _TOL < custo:
         raise ValueError(
             f"Saldo insuficiente para construir {tipo_valido} em {nome_reg!r}: "
-            f"saldo={state.saldo:.2f}, custo={custo:.2f}."
+            f"saldo={estado.saldo:.2f}, custo={custo:.2f}."
         )
     return tipo_valido, idx, nome_reg, custo
 
 
 def pode_construir(
-    state: CityState, cidade: Cidade, tipo: str, regiao: str | int
+    estado: CityState, cidade: Cidade, tipo: str, regiao: str | int
 ) -> tuple[bool, str | None]:
     try:
-        _preparar_construcao(state, cidade, tipo, regiao)
+        _preparar_construcao(estado, cidade, tipo, regiao)
     except ValueError as exc:
         return False, str(exc)
     return True, None
 
 
-def construir_instalacao(
-    state: CityState,
+def construir(
+    estado: CityState,
     cidade: Cidade,
     tipo: str,
     regiao: str | int,
     *,
     debitar_saldo: bool = True,
 ) -> ResultadoConstrucao:
-    tipo_valido, idx, nome_reg, custo = _preparar_construcao(state, cidade, tipo, regiao)
-    getattr(state, tipo_valido)[idx] = True
+    tipo_valido, idx, nome_reg, custo = _preparar_construcao(estado, cidade, tipo, regiao)
+    getattr(estado, tipo_valido)[idx] = True
     if debitar_saldo:
-        state.saldo = max(0.0, float(state.saldo) - custo)
+        estado.saldo = max(0.0, float(estado.saldo) - custo)
 
     return ResultadoConstrucao(
         tipo=tipo_valido,
@@ -117,16 +117,16 @@ def construir_instalacao(
 
 
 def opcoes_construcao_disponiveis(
-    state: CityState, cidade: Cidade, *, apenas_com_saldo: bool = False
+    estado: CityState, cidade: Cidade, *, apenas_com_saldo: bool = False
 ) -> list[tuple[TipoInstalacao, str, float]]:
     opcoes: list[tuple[TipoInstalacao, str, float]] = []
     for tipo in TIPOS_INSTALACAO:
-        vetor = getattr(state, tipo)
+        vetor = getattr(estado, tipo)
         for idx, nome_reg in enumerate(cidade.regioes):
             if vetor[idx]:
                 continue
-            custo = custo_construcao(cidade, state.params, tipo, idx)
-            if not apenas_com_saldo or float(state.saldo) + _TOL >= custo:
+            custo = custo_construcao(cidade, estado.params, tipo, idx)
+            if not apenas_com_saldo or float(estado.saldo) + _TOL >= custo:
                 opcoes.append((tipo, str(nome_reg), custo))
     return opcoes
 
@@ -136,29 +136,20 @@ def local_instalacao(cidade: Cidade, regiao: str | int) -> str:
     return str(cidade.ids[int(cidade.mediana[idx])])
 
 
-def duracao_seguranca_regiao(state: CityState, cidade: Cidade, regiao: str | int) -> int:
+def duracao_seguranca_regiao(estado: CityState, cidade: Cidade, regiao: str | int) -> int:
     idx, _ = _indice_e_nome_regiao(cidade, regiao)
-    p = state.params
-    return int(p.duracao_seguranca_dep if state.deposito[idx] else p.duracao_seguranca)
+    p = estado.params
+    return int(p.duracao_seguranca_dep if estado.deposito[idx] else p.duracao_seguranca)
 
 
-def regioes_com_instalacao(state: CityState, cidade: Cidade, tipo: str) -> frozenset[str]:
+def regioes_com_instalacao(estado: CityState, cidade: Cidade, tipo: str) -> frozenset[str]:
     tipo_valido = _validar_tipo(tipo)
-    return frozenset(str(cidade.regioes[int(i)]) for i in np.flatnonzero(getattr(state, tipo_valido)))
+    return frozenset(str(cidade.regioes[int(i)]) for i in np.flatnonzero(getattr(estado, tipo_valido)))
 
 
-def regioes_com_deposito(state: CityState, cidade: Cidade) -> frozenset[str]:
-    return regioes_com_instalacao(state, cidade, "deposito")
+def regioes_com_deposito(estado: CityState, cidade: Cidade) -> frozenset[str]:
+    return regioes_com_instalacao(estado, cidade, "deposito")
 
 
-def regioes_com_posto(state: CityState, cidade: Cidade) -> frozenset[str]:
-    return regioes_com_instalacao(state, cidade, "posto")
-
-
-def origens_postos_ativos(state: CityState, cidade: Cidade) -> list[int]:
-    return [cidade.prefeitura] + [int(cidade.mediana[int(i)]) for i in np.flatnonzero(state.posto)]
-
-
-def distancia_posto_mais_proximo(state: CityState, cidade: Cidade) -> np.ndarray:
-    origens = origens_postos_ativos(state, cidade)
-    return cidade.D[: cidade.n, origens].min(axis=1).astype(float)
+def regioes_com_posto(estado: CityState, cidade: Cidade) -> frozenset[str]:
+    return regioes_com_instalacao(estado, cidade, "posto")

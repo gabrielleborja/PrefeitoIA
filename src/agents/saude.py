@@ -158,6 +158,10 @@ class SecretarioSaude(
         return self._suscetiveis_est.copy()
 
     @property
+    def imunes_est(self) -> np.ndarray:
+        return self._imunes_est.copy()
+
+    @property
     def imunes_est_total(self) -> np.ndarray:
         if self._t_imune == 0:
             return np.zeros(self.cidade.n, dtype=float)
@@ -287,6 +291,157 @@ class SecretarioSaude(
     # Atualização de estimativas (Passos 1 e 2)
     # ------------------------------------------------------------------
 
+    def _validar_vetor_1d(
+        self, valor: Any, nome: str, tamanho: int, *, dtype: Any = float
+    ) -> np.ndarray:
+        arr = np.asarray(valor, dtype=dtype)
+        if arr.shape != (tamanho,):
+            raise ValueError(f"{nome} deve ter shape ({tamanho},), recebeu {arr.shape}")
+        return arr
+
+    def _validar_p_notif(self, valor: Any) -> np.ndarray:
+        p_notif = self._validar_vetor_1d(valor, "p_notif", self.cidade.n)
+        if np.any(p_notif <= _TOL):
+            raise ValueError(
+                "Todos os valores de p_notif devem ser > 0 para estimar novos casos"
+            )
+        return p_notif
+
+    def _normalizar_imunes_est(self, imunes_est: np.ndarray | None) -> np.ndarray:
+        n = self.cidade.n
+        if self._t_imune == 0:
+            if imunes_est is not None:
+                arr_im = np.asarray(imunes_est, dtype=float)
+                if arr_im.shape not in ((n, 0), (n,)):
+                    raise ValueError(
+                        f"imunes_est deve ter shape ({n}, 0) ou ({n},), recebeu {arr_im.shape}"
+                    )
+            return np.zeros((n, 0), dtype=float)
+        if imunes_est is None:
+            return np.zeros((n, self._t_imune), dtype=float)
+        arr_im = np.asarray(imunes_est, dtype=float)
+        if arr_im.shape == (n, self._t_imune):
+            return np.maximum(0.0, arr_im)
+        if arr_im.shape == (n,):
+            tot = np.maximum(0.0, arr_im)
+            return np.repeat((tot / self._t_imune)[:, None], self._t_imune, axis=1)
+        raise ValueError(
+            f"imunes_est deve ter shape ({n}, {self._t_imune}) ou ({n},), "
+            f"recebeu {arr_im.shape}"
+        )
+
+    def _validar_observacao(
+        self, observacao: ObservacaoSaude
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+        n = self.cidade.n
+        n_regioes = len(self.cidade.regioes)
+
+        p_notif = self._validar_p_notif(observacao.p_notif)
+        notificados = np.maximum(0.0, self._validar_vetor_1d(observacao.notificados, "notificados", n))
+        self._validar_vetor_1d(observacao.posto, "posto", n_regioes, dtype=bool)
+        doses_obs = (
+            None
+            if observacao.doses_aplicadas_anterior is None
+            else self._validar_vetor_1d(
+                observacao.doses_aplicadas_anterior, "doses_aplicadas_anterior", n
+            )
+        )
+        return p_notif, notificados, doses_obs
+
+    def _registrar_estimativa(
+        self,
+        turno: int,
+        *,
+        p_notif: np.ndarray,
+        novos_est: np.ndarray,
+        infectados_est: np.ndarray,
+        imunes_est: np.ndarray,
+        suscetiveis_est: np.ndarray,
+    ) -> EstimativaSaude:
+        n_regioes = len(self.cidade.regioes)
+        imunes_total = (
+            imunes_est.sum(axis=1)
+            if self._t_imune > 0 and imunes_est.ndim == 2 and imunes_est.shape[1] > 0
+            else np.zeros(self.cidade.n, dtype=float)
+        )
+
+        self._p_notif = p_notif.copy()
+        self._novos_est = novos_est.copy()
+        self._infectados_est = infectados_est.copy()
+        self._imunes_est = imunes_est.copy()
+        self._suscetiveis_est = suscetiveis_est.copy()
+
+        infectados_est_reg = np.bincount(
+            self.cidade.regiao,
+            weights=self._infectados_est,
+            minlength=n_regioes,
+        )
+
+        self._ultima_estimativa = EstimativaSaude(
+            turno=int(turno),
+            p_notif=self._p_notif.copy(),
+            novos_est=self._novos_est.copy(),
+            infectados_est=self._infectados_est.copy(),
+            suscetiveis_est=self._suscetiveis_est.copy(),
+            imunes_est=imunes_total.copy(),
+            infectados_est_reg=infectados_est_reg,
+        )
+        return self._ultima_estimativa
+
+    def carregar_estimativas(
+        self,
+        observacao: ObservacaoSaude,
+        *,
+        proposta: PropostaSaude | None = None,
+        infectados_est: np.ndarray | None = None,
+        novos_est: np.ndarray | None = None,
+        imunes_est: np.ndarray | None = None,
+        suscetiveis_est: np.ndarray | None = None,
+        p_notif: np.ndarray | None = None,
+    ) -> EstimativaSaude:
+        """Carrega observação e estimativas pré-computadas sem expor atributos privados."""
+        n = self.cidade.n
+        p_notif_obs, _, _ = self._validar_observacao(observacao)
+        p_notif_arr = p_notif_obs if p_notif is None else self._validar_p_notif(p_notif)
+
+        inf_arr = (
+            np.zeros(n, dtype=float)
+            if infectados_est is None
+            else np.clip(self._validar_vetor_1d(infectados_est, "infectados_est", n), 0.0, self.cidade.pop)
+        )
+        novos_arr = (
+            np.zeros(n, dtype=float)
+            if novos_est is None
+            else np.maximum(0.0, self._validar_vetor_1d(novos_est, "novos_est", n))
+        )
+        imunes_arr = self._normalizar_imunes_est(imunes_est)
+        imunes_total = imunes_arr.sum(axis=1) if self._t_imune > 0 else np.zeros(n, dtype=float)
+        susc_arr = (
+            np.maximum(0.0, self.cidade.pop - inf_arr - imunes_total)
+            if suscetiveis_est is None
+            else np.clip(self._validar_vetor_1d(suscetiveis_est, "suscetiveis_est", n), 0.0, self.cidade.pop)
+        )
+
+        if proposta is not None and proposta.turno != observacao.turno:
+            raise ValueError(
+                f"Turno da proposta ({proposta.turno}) difere da observação ({observacao.turno})."
+            )
+
+        self.ultima_observacao = observacao
+        self.ultima_proposta = proposta
+        self._doses_pendentes = np.zeros(n, dtype=float)
+        self._snapshot_pre_turno = None
+        self._ultimo_turno_estimado = int(observacao.turno)
+
+        return self._registrar_estimativa(
+            observacao.turno,
+            p_notif=p_notif_arr,
+            novos_est=novos_arr,
+            infectados_est=inf_arr,
+            imunes_est=imunes_arr,
+            suscetiveis_est=susc_arr,
+        )
+
     def _atualizar_estado(self, observacao: ObservacaoSaude) -> None:
         self._atualizar_estimativas(observacao)
 
@@ -294,38 +449,14 @@ class SecretarioSaude(
         self, observacao: ObservacaoSaude
     ) -> EstimativaSaude:
         n = self.cidade.n
-        n_regioes = len(self.cidade.regioes)
+        p_notif, notificados, doses_obs = self._validar_observacao(observacao)
 
-        p_notif = np.asarray(observacao.p_notif, dtype=float)
-        if p_notif.shape != (n,):
-            raise ValueError(
-                f"p_notif deve ter shape ({n},), recebeu {p_notif.shape}"
-            )
-        if np.any(p_notif <= _TOL):
-            raise ValueError(
-                "Todos os valores de p_notif devem ser > 0 para estimar novos casos"
-            )
-
-        notificados = np.maximum(0.0, np.asarray(observacao.notificados, dtype=float))
-        if notificados.shape != (n,):
-            raise ValueError(
-                f"notificados deve ter shape ({n},), recebeu {notificados.shape}"
-            )
-
-        posto = np.asarray(observacao.posto, dtype=bool)
-        if posto.shape != (n_regioes,):
-            raise ValueError(
-                f"posto deve ter shape ({n_regioes},), recebeu {posto.shape}"
-            )
-
-        if observacao.doses_aplicadas_anterior is not None:
-            doses_obs = np.asarray(observacao.doses_aplicadas_anterior, dtype=float)
-            if doses_obs.shape != (n,):
-                raise ValueError(
-                    f"doses_aplicadas_anterior deve ter shape ({n},), recebeu {doses_obs.shape}"
-                )
-        else:
-            doses_obs = None
+        if (
+            self._ultimo_turno_estimado == observacao.turno
+            and self._snapshot_pre_turno is None
+            and self._ultima_estimativa is not None
+        ):
+            return self._ultima_estimativa
 
         if (
             self._ultimo_turno_estimado == observacao.turno
@@ -359,37 +490,25 @@ class SecretarioSaude(
         )
 
         if self._t_imune > 0:
-            self._imunes_est = np.roll(self._imunes_est, -1, axis=1)
-            self._imunes_est[:, -1] = doses_i
-            imunes_total = self._imunes_est.sum(axis=1)
+            imunes_est = np.roll(self._imunes_est, -1, axis=1)
+            imunes_est[:, -1] = doses_i
+            imunes_total = imunes_est.sum(axis=1)
         else:
+            imunes_est = self._imunes_est
             imunes_total = np.zeros(n, dtype=float)
 
         suscetiveis_est = np.maximum(
             0.0, self.cidade.pop - infectados_est - imunes_total
         )
 
-        self._p_notif = p_notif.copy()
-        self._novos_est = novos_est
-        self._infectados_est = infectados_est
-        self._suscetiveis_est = suscetiveis_est
-
-        infectados_est_reg = np.bincount(
-            self.cidade.regiao,
-            weights=self._infectados_est,
-            minlength=n_regioes,
+        return self._registrar_estimativa(
+            observacao.turno,
+            p_notif=p_notif,
+            novos_est=novos_est,
+            infectados_est=infectados_est,
+            imunes_est=imunes_est,
+            suscetiveis_est=suscetiveis_est,
         )
-
-        self._ultima_estimativa = EstimativaSaude(
-            turno=observacao.turno,
-            p_notif=self._p_notif.copy(),
-            novos_est=self._novos_est.copy(),
-            infectados_est=self._infectados_est.copy(),
-            suscetiveis_est=self._suscetiveis_est.copy(),
-            imunes_est=imunes_total.copy(),
-            infectados_est_reg=infectados_est_reg,
-        )
-        return self._ultima_estimativa
 
     # ------------------------------------------------------------------
     # Passo 3: Proposta regional (M_r, T_r, P_r = M_r + T_r)

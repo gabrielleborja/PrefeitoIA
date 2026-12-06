@@ -49,6 +49,7 @@ class RegistroErroNivel3:
 class _SnapshotEstimativaAnterior:
     suscetiveis_est: np.ndarray
     infectados_est: np.ndarray
+    fome: np.ndarray
 
 
 def calcular_erros_parametros(
@@ -136,6 +137,7 @@ class PrefeitoNivel3(PrefeitoPlanejadorBase):
 
         self._t_imune = max(0, int(self._param_publico("duracao_imunidade", 0)))
         self._imunes_fila_est = np.zeros((cidade.n, self._t_imune), dtype=float)
+        self._ultimo_turno_fila_imunes: int | None = None
         self._turnos_executados = 0
         self._snapshot_anterior: _SnapshotEstimativaAnterior | None = None
         self._historico_erros: list[RegistroErroNivel3] = []
@@ -190,25 +192,26 @@ class PrefeitoNivel3(PrefeitoPlanejadorBase):
         if self._t_imune == 0:
             return np.zeros((n, 0), dtype=float)
 
-        if (
-            isinstance(self._sec_saude, SecretarioSaude)
-            and self._sec_saude._imunes_est.shape == (n, self._t_imune)
-        ):
-            self._imunes_fila_est = self._sec_saude._imunes_est.copy()
-            return self._imunes_fila_est.copy()
+        if isinstance(self._sec_saude, SecretarioSaude):
+            imunes_sec = self._sec_saude.imunes_est
+            if imunes_sec.shape == (n, self._t_imune):
+                self._imunes_fila_est = imunes_sec
+                return self._imunes_fila_est.copy()
 
-        doses_ant = (
-            np.zeros(n, dtype=float)
-            if contexto.doses_aplicadas_anterior is None
-            else np.maximum(0.0, np.asarray(contexto.doses_aplicadas_anterior, dtype=float))
-        )
-        self._imunes_fila_est = np.roll(self._imunes_fila_est, -1, axis=1)
-        self._imunes_fila_est[:, -1] = doses_ant
-
-        if not np.allclose(self._imunes_fila_est.sum(axis=1), imunes_tot_prop, atol=1e-4):
-            self._imunes_fila_est = np.repeat(
-                (imunes_tot_prop / self._t_imune)[:, None], self._t_imune, axis=1
+        if self._ultimo_turno_fila_imunes != int(contexto.turno):
+            doses_ant = (
+                np.zeros(n, dtype=float)
+                if contexto.doses_aplicadas_anterior is None
+                else np.maximum(0.0, np.asarray(contexto.doses_aplicadas_anterior, dtype=float))
             )
+            self._imunes_fila_est = np.roll(self._imunes_fila_est, -1, axis=1)
+            self._imunes_fila_est[:, -1] = doses_ant
+            self._ultimo_turno_fila_imunes = int(contexto.turno)
+
+            if not np.allclose(self._imunes_fila_est.sum(axis=1), imunes_tot_prop, atol=1e-4):
+                self._imunes_fila_est = np.repeat(
+                    (imunes_tot_prop / self._t_imune)[:, None], self._t_imune, axis=1
+                )
         return self._imunes_fila_est.copy()
 
     def _construir_params_estimados(self) -> Params:
@@ -258,7 +261,7 @@ class PrefeitoNivel3(PrefeitoPlanejadorBase):
 
     def _preparar_secretario_saude(
         self,
-        proxy_state: CityState,
+        proxy_estado: CityState,
         contexto: ContextoTurnoPrefeito,
         s_est: np.ndarray,
         i_est: np.ndarray,
@@ -268,18 +271,19 @@ class PrefeitoNivel3(PrefeitoPlanejadorBase):
         if self._sec_saude is not None:
             return self._sec_saude
 
-        sec = SecretarioSaude(self.cidade, proxy_state.params)
-        sec._cache_dist_rota = self._cache_dist_saude
-        sec.ultima_observacao = observacao_saude(
-            proxy_state, self.cidade, doses_anteriores=contexto.doses_aplicadas_anterior
+        sec = self._obter_secretario_saude_padrao(proxy_estado.params)
+        obs = observacao_saude(
+            proxy_estado, self.cidade, doses_anteriores=contexto.doses_aplicadas_anterior
         )
-        sec.ultima_proposta = contexto.proposta_saude
-        sec._ultimo_turno_estimado = int(proxy_state.turno)
-        sec._p_notif = p_notif.copy()
-        sec._infectados_est = i_est.copy()
-        sec._novos_est = novos_est.copy()
-        sec._imunes_est = proxy_state.imunes.copy()
-        sec._suscetiveis_est = s_est.copy()
+        sec.carregar_estimativas(
+            obs,
+            proposta=contexto.proposta_saude,
+            infectados_est=i_est,
+            novos_est=novos_est,
+            imunes_est=proxy_estado.imunes,
+            suscetiveis_est=s_est,
+            p_notif=p_notif,
+        )
         return sec
 
     def _diagnostico_regressao(
@@ -304,12 +308,11 @@ class PrefeitoNivel3(PrefeitoPlanejadorBase):
 
         reg_res: ResultadoRegressao | None = None
         if self._snapshot_anterior is not None:
-            fome = contexto.fome.copy() if contexto.fome.size == self.cidade.n else np.zeros(self.cidade.n, dtype=float)
             reg_res = self.regressor.atualizar(
                 S=self._snapshot_anterior.suscetiveis_est,
                 I=self._snapshot_anterior.infectados_est,
                 pop=self.cidade.pop,
-                fome=fome,
+                fome=self._snapshot_anterior.fome,
                 novos=novos_est,
                 p_notif=p_notif,
             )
@@ -335,6 +338,7 @@ class PrefeitoNivel3(PrefeitoPlanejadorBase):
 
         diag_reg = self._diagnostico_regressao(fase, reg_res)
         if em_aquecimento:
+            self._atualizar_fila_imunes_estimada(contexto, imunes_tot_prop)
             self.ultimo_planejamento = None
             aloc_alim, aloc_saude, caixa = alocar_reativo(self.cidade, contexto)
             decisao = DecisaoPrefeito(
@@ -353,16 +357,16 @@ class PrefeitoNivel3(PrefeitoPlanejadorBase):
             )
         else:
             params_est = self._construir_params_estimados()
-            proxy_state = self._construir_estado_proxy(
+            proxy_estado = self._construir_estado_proxy(
                 contexto, params_est, s_est, i_est, imunes_tot_prop
             )
-            sec_alim = self._preparar_secretario_alimentacao(proxy_state, contexto)
+            sec_alim = self._preparar_secretario_alimentacao(proxy_estado, contexto)
             sec_saude = self._preparar_secretario_saude(
-                proxy_state, contexto, s_est, i_est, novos_est, p_notif
+                proxy_estado, contexto, s_est, i_est, novos_est, p_notif
             )
-            # Garante que o planejador nunca enxerga state_real/params_reais
+            # Garante que o planejador nunca enxerga estado_real/params_reais
             ctx_publico = criar_contexto_turno(
-                proxy_state,
+                proxy_estado,
                 self.cidade,
                 contexto.proposta_alimentacao,
                 contexto.proposta_saude,
@@ -370,14 +374,20 @@ class PrefeitoNivel3(PrefeitoPlanejadorBase):
                 incluir_estado_real=False,
             )
             res_obras = self.planejador_obras.planejar(
-                proxy_state, ctx_publico, sec_alimentacao=sec_alim, sec_saude=sec_saude
+                proxy_estado, ctx_publico, sec_alimentacao=sec_alim, sec_saude=sec_saude
             )
             self.ultimo_planejamento = res_obras
             decisao = self._montar_decisao_planejada(contexto, res_obras, diag_reg)
 
+        fome_turno = (
+            contexto.fome.copy()
+            if contexto.fome.size == self.cidade.n
+            else np.zeros(self.cidade.n, dtype=float)
+        )
         self._snapshot_anterior = _SnapshotEstimativaAnterior(
             suscetiveis_est=s_est.copy(),
             infectados_est=i_est.copy(),
+            fome=fome_turno,
         )
         self._turnos_executados += 1
         return decisao
@@ -386,6 +396,7 @@ class PrefeitoNivel3(PrefeitoPlanejadorBase):
         super()._resetar_estado_interno()
         self.regressor.resetar()
         self._imunes_fila_est.fill(0.0)
+        self._ultimo_turno_fila_imunes = None
         self._turnos_executados = 0
         self._snapshot_anterior = None
         self._historico_erros.clear()
@@ -394,6 +405,7 @@ class PrefeitoNivel3(PrefeitoPlanejadorBase):
         super()._clonar_estado_interno(origem)
         self.regressor = origem.regressor.clonar()
         self._imunes_fila_est = origem._imunes_fila_est.copy()
+        self._ultimo_turno_fila_imunes = origem._ultimo_turno_fila_imunes
         self._turnos_executados = origem._turnos_executados
         self._snapshot_anterior = (
             None
@@ -401,6 +413,7 @@ class PrefeitoNivel3(PrefeitoPlanejadorBase):
             else _SnapshotEstimativaAnterior(
                 suscetiveis_est=origem._snapshot_anterior.suscetiveis_est.copy(),
                 infectados_est=origem._snapshot_anterior.infectados_est.copy(),
+                fome=origem._snapshot_anterior.fome.copy(),
             )
         )
         self._historico_erros = list(origem._historico_erros)

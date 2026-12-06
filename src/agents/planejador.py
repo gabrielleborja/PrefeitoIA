@@ -5,10 +5,10 @@ from typing import Any, Literal, Self
 import numpy as np
 
 from src.environment.cidade import Cidade
-from src.environment.fome import aplicar_entregas, fome_media, passo_fome
+from src.environment.economia import ResultadoEconomia, passo_economia
+from src.environment.fome import aplicar_entregas, passo_fome
 from src.environment.instalacoes import (
-    construir_instalacao,
-    custo_manutencao_turno,
+    construir,
     opcoes_construcao_disponiveis,
 )
 from src.environment.notificacao import notificar, observacao_saude
@@ -51,7 +51,7 @@ class PesosPlanejamento:
 
 @dataclass(frozen=True)
 class ResultadoPassoSimulacao:
-    state: CityState
+    estado: CityState
     fome_media: float
     infectados_totais: float
     caos: float
@@ -62,6 +62,7 @@ class ResultadoPassoSimulacao:
     resultado_alimentacao: ResultadoExecucaoAlimentacao | None = None
     resultado_saude: ResultadoExecucaoSaude | None = None
     doses_efetivas: np.ndarray | None = None
+    economia: ResultadoEconomia | None = None
 
 
 @dataclass(frozen=True)
@@ -112,7 +113,7 @@ class ResultadoPlanejamentoObras:
 
 
 def _garantir_observacao_secretarios(
-    state: CityState,
+    estado: CityState,
     cidade: Cidade,
     sec_alim: SecretarioBase | None,
     sec_saude: SecretarioBase | None,
@@ -121,21 +122,21 @@ def _garantir_observacao_secretarios(
 ) -> None:
     if sec_alim is not None:
         obs_atual = sec_alim.ultima_observacao
-        if obs_atual is None or obs_atual.turno != state.turno:
+        if obs_atual is None or obs_atual.turno != estado.turno:
             sec_alim.observar(
                 ObservacaoAlimentacao(
-                    turno=int(state.turno),
-                    fome=state.fome.copy(),
-                    seguranca=state.seguranca.copy(),
-                    deposito=state.deposito.copy(),
+                    turno=int(estado.turno),
+                    fome=estado.fome.copy(),
+                    seguranca=estado.seguranca.copy(),
+                    deposito=estado.deposito.copy(),
                 )
             )
 
     if sec_saude is not None:
         obs_atual = sec_saude.ultima_observacao
-        if obs_atual is None or obs_atual.turno != state.turno:
+        if obs_atual is None or obs_atual.turno != estado.turno:
             sec_saude.observar(
-                observacao_saude(state, cidade, doses_anteriores=doses_aplicadas_anterior)
+                observacao_saude(estado, cidade, doses_anteriores=doses_aplicadas_anterior)
             )
 
 
@@ -154,8 +155,7 @@ def _executar_passo_em_clone(
     p = estado.params
 
     if obra is not None:
-        construir_instalacao(estado, cidade, obra.tipo, obra.regiao, debitar_saldo=True)
-    manutencao = custo_manutencao_turno(estado, cidade)
+        construir(estado, cidade, obra.tipo, obra.regiao)
 
     if sec_alim_c is None:
         sec_alim_c = SecretarioAlimentacao(cidade, p)
@@ -165,54 +165,66 @@ def _executar_passo_em_clone(
     _garantir_observacao_secretarios(
         estado, cidade, sec_alim_c, sec_saude_c, doses_aplicadas_anterior=doses_aplicadas_anterior
     )
-    if sec_saude_c.ultima_proposta is None:
+    if sec_saude_c.ultima_proposta is None or sec_saude_c.ultima_proposta.turno != estado.turno:
         sec_saude_c.propor()
 
     res_alim = sec_alim_c.executar(alocacao_alimentacao)
     res_saude = sec_saude_c.executar(alocacao_saude)
 
-    aplicar_entregas(estado, cidade, np.asarray(res_alim.cestas, dtype=float))
-    passo_fome(estado, cidade)
-    f_media = fome_media(estado, cidade)
-
     novos, doses_ef = passo_saude(estado, cidade, np.asarray(res_saude.doses, dtype=float))
     notificar(estado, cidade, novos)
 
-    i_total = float(estado.I.sum())
-    taxa_fome = f_media / max(float(p.fome_max), 1e-6)
-    taxa_doenca = i_total / max(float(p.infectados_max), 1.0)
-    caos = float(np.clip(float(p.peso_fome) * taxa_fome + float(p.peso_saude) * taxa_doenca, 0.0, 1.0))
-    arrecadacao = float(p.arrecadacao_base) * (1.0 - caos)
-    estado.saldo = max(
-        0.0,
-        float(estado.saldo) - float(res_alim.gasto_total) - float(res_saude.gasto_total) - manutencao + arrecadacao,
+    aplicar_entregas(estado, cidade, np.asarray(res_alim.cestas, dtype=float))
+    passo_fome(estado, cidade)
+
+    economia = passo_economia(
+        estado,
+        cidade,
+        gasto_alimentacao=res_alim.gasto_total,
+        gasto_saude=res_saude.gasto_total,
     )
     estado.turno += 1
 
+    f_media = economia.fome_media
+    i_total = economia.infectados_reais
     derrota_fome = f_media > float(p.fome_max) + _TOL
-    derrota_doenca = i_total >= float(p.infectados_max)
-    derrota = derrota_fome or derrota_doenca
-    vitoria = (not derrota) and (estado.turno >= int(p.turnos_max))
+    derrota_doenca = i_total > float(p.infectados_max) + _TOL
+    derrota_saldo = economia.saldo_final < -_TOL
+    derrota = derrota_fome or derrota_doenca or derrota_saldo
+    vitoria = (not derrota) and (i_total <= _TOL)
+    fim_tempo = (not derrota) and (not vitoria) and (estado.turno >= int(p.turnos_max))
 
-    motivo = "fome" if derrota_fome else "infectados" if derrota_doenca else "vitoria" if vitoria else None
+    if derrota_fome:
+        motivo = "fome"
+    elif derrota_doenca:
+        motivo = "infectados"
+    elif derrota_saldo:
+        motivo = "saldo"
+    elif vitoria:
+        motivo = "vitoria"
+    elif fim_tempo:
+        motivo = "tempo"
+    else:
+        motivo = None
 
     return ResultadoPassoSimulacao(
-        state=estado,
+        estado=estado,
         fome_media=f_media,
         infectados_totais=i_total,
-        caos=caos,
-        saldo_final=float(estado.saldo),
+        caos=economia.caos,
+        saldo_final=economia.saldo_final,
         derrota=derrota,
         vitoria=vitoria,
         motivo_termino=motivo,
         resultado_alimentacao=res_alim,
         resultado_saude=res_saude,
         doses_efetivas=doses_ef.copy(),
+        economia=economia,
     )
 
 
 def simular_passo_turno_padrao(
-    state: CityState,
+    estado: CityState,
     cidade: Cidade,
     alocacao_alimentacao: AlocacaoAlimentacao,
     alocacao_saude: AlocacaoSaude,
@@ -222,12 +234,12 @@ def simular_passo_turno_padrao(
     sec_saude: SecretarioBase | None = None,
 ) -> ResultadoPassoSimulacao:
     """Simula 1 turno completo sobre clones isolados de estado e secretários."""
-    estado = state.clone()
-    p = estado.params
+    estado_clone = estado.clone()
+    p = estado_clone.params
     sec_alim_c = None if sec_alimentacao is None else sec_alimentacao.clonar(cidade, novos_params=p)
     sec_saude_c = None if sec_saude is None else sec_saude.clonar(cidade, novos_params=p)
     return _executar_passo_em_clone(
-        estado,
+        estado_clone,
         cidade,
         alocacao_alimentacao,
         alocacao_saude,
@@ -397,9 +409,9 @@ class PlanejadorAlocacao:
         return perfis
 
     def calcular_custo_objetivo(
-        self, resultado: ResultadoPassoSimulacao, state_referencia: CityState
+        self, resultado: ResultadoPassoSimulacao, estado_referencia: CityState
     ) -> tuple[bool, bool, float]:
-        p = state_referencia.params
+        p = estado_referencia.params
         fome_max = max(float(p.fome_max), 1e-6)
         inf_max = max(float(p.infectados_max), 1.0)
         arrec_base = max(float(p.arrecadacao_base), 1.0)
@@ -423,7 +435,7 @@ class PlanejadorAlocacao:
 
     def planejar_alocacao(
         self,
-        state: CityState,
+        estado: CityState,
         contexto: ContextoTurnoPrefeito,
         *,
         obra: EscolhaObra | None = None,
@@ -435,7 +447,7 @@ class PlanejadorAlocacao:
 
         for perfil in perfis:
             res = self.simulador_passo(
-                state,
+                estado,
                 self.cidade,
                 perfil.alocacao_alimentacao,
                 perfil.alocacao_saude,
@@ -443,7 +455,7 @@ class PlanejadorAlocacao:
                 sec_alimentacao=sec_alimentacao,
                 sec_saude=sec_saude,
             )
-            respeita_fome, viavel, custo_obj = self.calcular_custo_objetivo(res, state)
+            respeita_fome, viavel, custo_obj = self.calcular_custo_objetivo(res, estado)
             avaliacoes.append(
                 AvaliacaoPerfil(
                     perfil=perfil,
@@ -493,10 +505,10 @@ class PlanejadorObras:
         self.pesos = self.planejador_alocacao.pesos if pesos is None else pesos
 
     def listar_opcoes_construcao(
-        self, state: CityState, *, incluir_nao_construir: bool = True
+        self, estado: CityState, *, incluir_nao_construir: bool = True
     ) -> list[EscolhaObra | None]:
         opcoes: list[EscolhaObra | None] = [None] if incluir_nao_construir else []
-        for tipo, regiao, custo in opcoes_construcao_disponiveis(state, self.cidade, apenas_com_saldo=True):
+        for tipo, regiao, custo in opcoes_construcao_disponiveis(estado, self.cidade, apenas_com_saldo=True):
             opcoes.append(EscolhaObra(tipo=tipo, regiao=regiao, custo_estimado=custo))
         return opcoes
 
@@ -552,7 +564,7 @@ class PlanejadorObras:
     def _avaliar_trajetoria(
         self,
         passos: tuple[ResultadoPassoSimulacao, ...],
-        state_referencia: CityState,
+        estado_referencia: CityState,
         horizonte_alvo: int,
     ) -> tuple[bool, bool, bool, float]:
         custos_passo: list[float] = []
@@ -561,7 +573,7 @@ class PlanejadorObras:
 
         for passo in passos:
             respeita_fome, _, custo_p = self.planejador_alocacao.calcular_custo_objetivo(
-                passo, state_referencia
+                passo, estado_referencia
             )
             custos_passo.append(custo_p)
             respeita_fome_todos = respeita_fome_todos and respeita_fome
@@ -576,7 +588,7 @@ class PlanejadorObras:
 
     def _simular_opcao(
         self,
-        state: CityState,
+        estado: CityState,
         contexto: ContextoTurnoPrefeito,
         obra: EscolhaObra | None,
         *,
@@ -589,15 +601,15 @@ class PlanejadorObras:
             and sec_alimentacao is not None
             and sec_saude is not None
         )
-        incluir_real = contexto.state_real is not None
+        incluir_real = contexto.estado_real is not None
 
         if usa_padrao:
-            estado_roll = state.clone()
+            estado_roll = estado.clone()
             p = estado_roll.params
             sec_alim_k: SecretarioBase | None = sec_alimentacao.clonar(self.cidade, novos_params=p)
             sec_saude_k: SecretarioBase | None = sec_saude.clonar(self.cidade, novos_params=p)
             if obra is not None:
-                construir_instalacao(estado_roll, self.cidade, obra.tipo, obra.regiao, debitar_saldo=True)
+                construir(estado_roll, self.cidade, obra.tipo, obra.regiao)
             ctx_0 = criar_contexto_turno(
                 estado_roll,
                 self.cidade,
@@ -632,10 +644,10 @@ class PlanejadorObras:
             )
         else:
             melhor_av_0 = self.planejador_alocacao.planejar_alocacao(
-                state, contexto, obra=obra, sec_alimentacao=sec_alimentacao, sec_saude=sec_saude
+                estado, contexto, obra=obra, sec_alimentacao=sec_alimentacao, sec_saude=sec_saude
             ).melhor
             passo_0 = melhor_av_0.resultado
-            estado_roll = passo_0.state
+            estado_roll = passo_0.estado
             sec_alim_k = (
                 None
                 if sec_alimentacao is None
@@ -690,12 +702,12 @@ class PlanejadorObras:
                     sec_alimentacao=sec_alim_k,
                     sec_saude=sec_saude_k,
                 )
-                estado_roll = passo_k.state
+                estado_roll = passo_k.estado
             passos.append(passo_k)
 
         passos_t = tuple(passos)
         respeita_fome, derrota_h, viavel, custo_traj = self._avaliar_trajetoria(
-            passos_t, state, horizonte_alvo
+            passos_t, estado, horizonte_alvo
         )
         ultimo = passos_t[-1]
         return AvaliacaoObraHorizonte(
@@ -713,7 +725,7 @@ class PlanejadorObras:
 
     def planejar(
         self,
-        state: CityState,
+        estado: CityState,
         contexto: ContextoTurnoPrefeito,
         *,
         sec_alimentacao: SecretarioBase | None = None,
@@ -723,13 +735,13 @@ class PlanejadorObras:
         h_solicitado = self.horizonte if horizonte is None else int(horizonte)
         if h_solicitado < 1:
             raise ValueError(f"horizonte deve ser >= 1, recebeu {h_solicitado}")
-        turnos_restantes = max(1, int(state.params.turnos_max) - int(state.turno))
+        turnos_restantes = max(1, int(estado.params.turnos_max) - int(estado.turno))
         horizonte_alvo = min(h_solicitado, turnos_restantes)
 
-        opcoes = self.listar_opcoes_construcao(state, incluir_nao_construir=True)
+        opcoes = self.listar_opcoes_construcao(estado, incluir_nao_construir=True)
         avaliacoes = [
             self._simular_opcao(
-                state,
+                estado,
                 contexto,
                 obra,
                 horizonte_alvo=horizonte_alvo,
@@ -785,9 +797,8 @@ class PrefeitoPlanejadorBase(PrefeitoBase):
             )
         self._sec_alimentacao = sec_alimentacao
         self._sec_saude = sec_saude
-        self._cache_dist_alim: dict[tuple[Any, ...], float] = {}
-        self._cache_ciclos_alim: dict[Any, tuple[np.ndarray, np.ndarray]] = {}
-        self._cache_dist_saude: dict[tuple[Any, ...], float] = {}
+        self._sec_alim_padrao: SecretarioAlimentacao | None = None
+        self._sec_saude_padrao: SecretarioSaude | None = None
         self.ultimo_planejamento: ResultadoPlanejamentoObras | None = None
 
     @property
@@ -803,21 +814,36 @@ class PrefeitoPlanejadorBase(PrefeitoBase):
         self._sec_saude = sec_saude
 
     def _preparar_secretario_alimentacao(
-        self, state_ref: CityState, contexto: ContextoTurnoPrefeito
+        self, estado_ref: CityState, contexto: ContextoTurnoPrefeito
     ) -> SecretarioBase:
         if self._sec_alimentacao is not None:
             return self._sec_alimentacao
-        sec = SecretarioAlimentacao(self.cidade, state_ref.params)
-        sec._cache_dist_rota = self._cache_dist_alim
-        sec._cache_ciclos = self._cache_ciclos_alim
-        sec.ultima_observacao = ObservacaoAlimentacao(
-            turno=int(state_ref.turno),
-            fome=state_ref.fome.copy(),
-            seguranca=state_ref.seguranca.copy(),
-            deposito=state_ref.deposito.copy(),
+        if self._sec_alim_padrao is None:
+            self._sec_alim_padrao = SecretarioAlimentacao(self.cidade, estado_ref.params)
+        elif self._sec_alim_padrao.params != estado_ref.params:
+            self._sec_alim_padrao = self._sec_alim_padrao.clonar(
+                self.cidade, novos_params=estado_ref.params
+            )
+        sec = self._sec_alim_padrao
+        sec.observar(
+            ObservacaoAlimentacao(
+                turno=int(estado_ref.turno),
+                fome=estado_ref.fome.copy(),
+                seguranca=estado_ref.seguranca.copy(),
+                deposito=estado_ref.deposito.copy(),
+            )
         )
         sec.ultima_proposta = contexto.proposta_alimentacao
         return sec
+
+    def _obter_secretario_saude_padrao(self, params_ref: Any) -> SecretarioSaude:
+        if self._sec_saude_padrao is None:
+            self._sec_saude_padrao = SecretarioSaude(self.cidade, params_ref)
+        elif self._sec_saude_padrao.params != params_ref:
+            self._sec_saude_padrao = self._sec_saude_padrao.clonar(
+                self.cidade, novos_params=params_ref
+            )
+        return self._sec_saude_padrao
 
     def _montar_decisao_planejada(
         self,
@@ -863,9 +889,8 @@ class PrefeitoPlanejadorBase(PrefeitoBase):
 
     def _resetar_estado_interno(self) -> None:
         self.ultimo_planejamento = None
-        self._cache_dist_alim.clear()
-        self._cache_ciclos_alim.clear()
-        self._cache_dist_saude.clear()
+        self._sec_alim_padrao = None
+        self._sec_saude_padrao = None
 
     def _clonar_estado_interno(self, origem: Self) -> None:
         self._sec_alimentacao = (
@@ -874,9 +899,10 @@ class PrefeitoPlanejadorBase(PrefeitoBase):
         self._sec_saude = (
             None if origem._sec_saude is None else origem._sec_saude.clonar(self.cidade)
         )
-        self._cache_dist_alim = dict(origem._cache_dist_alim)
-        self._cache_ciclos_alim = {
-            k: (v[0].copy(), v[1].copy()) for k, v in origem._cache_ciclos_alim.items()
-        }
-        self._cache_dist_saude = dict(origem._cache_dist_saude)
+        self._sec_alim_padrao = (
+            None if origem._sec_alim_padrao is None else origem._sec_alim_padrao.clonar(self.cidade)
+        )
+        self._sec_saude_padrao = (
+            None if origem._sec_saude_padrao is None else origem._sec_saude_padrao.clonar(self.cidade)
+        )
         self.ultimo_planejamento = None

@@ -67,7 +67,9 @@ def montar_cidade(grafo: nx.Graph) -> Cidade:
             somas = D[np.ix_(membros, membros)].sum(axis=1)
         if not np.isfinite(somas).all():
             raise ValueError("A soma das distâncias da região deve ser finita")
-        mediana[r] = membros[np.argmin(somas)]
+        # Empate = fica o bairro mais populoso
+        empatados = membros[np.isclose(somas, somas.min())]
+        mediana[r] = empatados[np.argmax(pop[empatados])]
 
     return Cidade(ids, regioes, regiao, pop, A, D, mediana, grafo)
 
