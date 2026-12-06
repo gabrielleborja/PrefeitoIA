@@ -14,6 +14,7 @@ from src.environment.instalacoes import (
 from src.environment.notificacao import notificar, observacao_saude
 from src.environment.saude import passo_saude
 from src.environment.state import CityState
+from src.environment.ambiente import LIMITE_ERRADICACAO
 
 from .alimentacao import SecretarioAlimentacao
 from .prefeito_base import (
@@ -191,7 +192,7 @@ def _executar_passo_em_clone(
     derrota_doenca = i_total > float(p.infectados_max) + _TOL
     derrota_saldo = economia.saldo_final < -_TOL
     derrota = derrota_fome or derrota_doenca or derrota_saldo
-    vitoria = (not derrota) and (i_total <= _TOL)
+    vitoria = (not derrota) and (i_total < LIMITE_ERRADICACAO)
     fim_tempo = (not derrota) and (not vitoria) and (estado.turno >= int(p.turnos_max))
 
     if derrota_fome:
