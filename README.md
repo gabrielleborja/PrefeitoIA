@@ -9,7 +9,7 @@
 * Gabrielle de Vasconcelos Borja 20230035757
 * Matheus Vinícius Silva Freire de Castro 20240032730
 * Theo Henrique da Silva Borges 20240027641
-* Victor Aguiar Gomes
+* Victor Aguiar Gomes 20230035372
 
 ## Descrição do Projeto
 [Descreva aqui em 1 ou 2 parágrafos a proposta do projeto e as tecnologias utilizadas para seu desenvolvimento]
@@ -139,9 +139,35 @@ python -c "import pandas as pd; e = pd.read_csv('resultados/episodios.csv'); pri
 
 ## Resultados e Demonstração
 
-[Adicione prints da aplicação em execução ou gráficos com os resultados do modelo/agente. Se for uma aplicação Web, coloque um print da interface.]
+### Interface:
+![interface](images/Interface.png)
+
+Interface Web do Projeto
+
+### Aplicação em execução:
+Abaixo estão anexadas imagens de um dos testes em execução, onde a configuração escolhida foi:
+- **Prefeito:** Oráculo
+- **Prioridade de saúde:** Mais infectados
+- **Seed:** 0
+- **Algoritmo de Busca:** A*
+
+![execucao1](images/execucao01.png)
+Acima, notamos que o prefeito está com dificuldades para lidar com a fome. Mas note que abaixo:
+
+![execucao2](images/execucao02.png)
+O prefeito está quase erradicando a doença na cidade, no mesmo turno em que passa dificuldades com a fome.
 
 ## Referências
 
-  * [Link para o Dataset original]
-  * [Artigo, Documentação ou Tutorial utilizado como base]
+* **Dados:** O projeto não utiliza dataset externo; os cenários são simulados sobre o grafo sintético próprio definido em `data/cidade_real.json` e parametrizado em `config/default.yaml`.
+* **Agentes Inteligentes e Busca em Grafos (BFS, UCS e A\*):** RUSSELL, Stuart; NORVIG, Peter. *Artificial Intelligence: A Modern Approach* (4th ed.). Pearson, 2020.
+* **Modelagem Epidemiológica Compartimental (SIRS):** KERMACK, W. O.; MCKENDRICK, A. G. *A Contribution to the Mathematical Theory of Epidemics*. Proceedings of the Royal Society of London A, 1927.
+* **Estimação Online com Fator de Esquecimento (Mínimos Quadrados Ponderados / RLS):** LJUNG, Lennart. *System Identification: Theory for the User* (2nd ed.). Prentice Hall, 1999.
+* **Estatística Experimental (Intervalo de Wilson e Bootstrap):** WILSON, E. B. *Probable Inference, the Law of Succession, and Statistical Inference*. JASA, 1927; EFRON, B. *Bootstrap Methods: Another Look at the Jackknife*. Annals of Statistics, 1979.
+* **Documentações das bibliotecas utilizadas:**
+  * [NetworkX](https://networkx.org/documentation/stable/) — modelagem do grafo da cidade
+  * [NumPy](https://numpy.org/doc/) — simulação numérica e regressão
+  * [Pandas](https://pandas.pydata.org/docs/) — consolidação e análise dos experimentos
+  * [Streamlit](https://docs.streamlit.io/) — interface interativa da simulação
+  * [Plotly](https://plotly.com/python/) — visualização do mapa e dos gráficos
+  * [pytest](https://docs.pytest.org/) — suíte de testes automatizados
