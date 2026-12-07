@@ -1,9 +1,11 @@
 """Mapa esquemático da cidade para a interface."""
 
+from collections.abc import Sequence
 from html import escape
 
 import plotly.graph_objects as go
 
+from src.algorithms.rotas import ResultadoRota
 from src.environment.cidade import Cidade, ID_PREFEITURA
 from src.environment.state import CityState
 
@@ -27,12 +29,64 @@ def formatar_inteiro(valor: float) -> str:
     return f"{valor:,.0f}".replace(",", ".")
 
 
+def _marcar_instalacoes(figura: go.Figure, cidade: Cidade, estado: CityState) -> None:
+    for indice in range(len(cidade.regioes)):
+        bairro = cidade.ids[int(cidade.mediana[indice])]
+        x, y = cidade.grafo.nodes[bairro]["pos"]
+        for ativa, rotulo, cor, deslocamento in (
+            (estado.deposito[indice], "DEP", "#F4A64E", 24),
+            (estado.posto[indice], "POSTO", "#63C49A", -24),
+        ):
+            if ativa:
+                figura.add_annotation(
+                    x=x,
+                    y=y,
+                    xshift=40,
+                    yshift=deslocamento,
+                    text=f"<b>{rotulo}</b>",
+                    showarrow=False,
+                    bgcolor=cor,
+                    bordercolor="#101319",
+                    borderwidth=1,
+                    borderpad=3,
+                    font={"color": "#101319", "size": 11},
+                )
+
+
+def _desenhar_rotas(
+    figura: go.Figure,
+    cidade: Cidade,
+    rotas: Sequence[ResultadoRota],
+    *,
+    nome: str,
+    cor: str,
+    traco: str,
+) -> None:
+    for rota in rotas:
+        if len(rota.caminho) < 2:
+            continue
+        caminho = " → ".join(escape(bairro) for bairro in rota.caminho)
+        figura.add_trace(
+            go.Scatter(
+                x=[cidade.grafo.nodes[bairro]["pos"][0] for bairro in rota.caminho],
+                y=[cidade.grafo.nodes[bairro]["pos"][1] for bairro in rota.caminho],
+                mode="lines",
+                line={"color": cor, "width": 4, "dash": traco},
+                hovertemplate=f"{nome}: {caminho}<extra></extra>",
+                showlegend=False,
+            )
+        )
+
+
 def criar_mapa_cidade(
     cidade: Cidade,
     estado: CityState | None = None,
     camada: str = "regioes",
+    *,
+    rotas_alimentacao: Sequence[ResultadoRota] = (),
+    rotas_saude: Sequence[ResultadoRota] = (),
 ) -> go.Figure:
-    """Desenha o grafo com cores por região, fome ou proporção de infectados."""
+    """Desenha o grafo, as instalações e as rotas do último turno."""
     if camada not in {"regioes", "fome", "doenca"}:
         raise ValueError(f"Camada do mapa desconhecida: {camada}")
     if camada != "regioes" and estado is None:
@@ -58,6 +112,15 @@ def criar_mapa_cidade(
             hoverinfo="skip",
             showlegend=False,
         )
+    )
+
+    _desenhar_rotas(
+        figura, cidade, rotas_alimentacao,
+        nome="Alimentação", cor="#F6C94C", traco="dash",
+    )
+    _desenhar_rotas(
+        figura, cidade, rotas_saude,
+        nome="Saúde", cor="#70D7EA", traco="solid",
     )
 
     if camada == "regioes":
@@ -106,6 +169,11 @@ def criar_mapa_cidade(
                     f"<br>Infectados reais: {formatar_inteiro(estado.I[i])} "
                     f"({infectados})"
                 )
+                if i == cidade.mediana[cidade.regiao[i]]:
+                    if estado.deposito[cidade.regiao[i]]:
+                        detalhes += "<br>Depósito construído"
+                    if estado.posto[cidade.regiao[i]]:
+                        detalhes += "<br>Posto de saúde construído"
             hovertext.append(detalhes)
 
         figura.add_trace(
@@ -116,11 +184,11 @@ def criar_mapa_cidade(
                 name=rotulo,
                 text=bairros,
                 textposition="middle center",
-                textfont={"color": "#101319", "size": 12},
+                textfont={"color": "#F4F1E9" if camada == "regioes" else "#101319", "size": 12},
                 marker={
-                    "color": cor,
-                    "size": 35,
-                    "line": {"color": "#101319", "width": 2},
+                    "color": "#253140" if camada == "regioes" else cor,
+                    "size": 40,
+                    "line": {"color": cor if camada == "regioes" else "#101319", "width": 3},
                 },
                 hovertext=hovertext,
                 hovertemplate="%{hovertext}<extra></extra>",
@@ -147,6 +215,9 @@ def criar_mapa_cidade(
         )
     )
 
+    if estado is not None:
+        _marcar_instalacoes(figura, cidade, estado)
+
     posicoes = [grafo.nodes[no]["pos"] for no in grafo.nodes]
     x_min = min(pos[0] for pos in posicoes)
     x_max = max(pos[0] for pos in posicoes)
@@ -156,12 +227,13 @@ def criar_mapa_cidade(
     margem_y = max(40, (y_max - y_min) * 0.08)
 
     figura.update_layout(
-        height=520,
-        margin={"l": 12, "r": 12, "t": 14, "b": 38},
+        height=540,
+        margin={"l": 12, "r": 12, "t": 14, "b": 12 if camada == "regioes" else 38},
         paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="#171D26",
+        plot_bgcolor="rgba(0,0,0,0)",
         font={"color": "#F4F1E9"},
         hoverlabel={"bgcolor": "#252D39", "font_color": "#F4F1E9"},
+        showlegend=camada != "regioes",
         legend={"orientation": "h", "x": 0.5, "xanchor": "center", "y": -0.03, "yanchor": "top"},
         xaxis={"visible": False, "range": [x_min - margem_x, x_max + margem_x], "fixedrange": True},
         yaxis={"visible": False, "range": [y_max + margem_y, y_min - margem_y], "fixedrange": True},
