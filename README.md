@@ -143,7 +143,6 @@ python -c "import pandas as pd; e = pd.read_csv('resultados/episodios.csv'); pri
 ![interface](images/Interface.png)
 
 Interface Web do Projeto
-<!-- [Adicione prints da aplicação em execução ou gráficos com os resultados do modelo/agente. Se for uma aplicação Web, coloque um print da interface.] -->
 
 ### Aplicação em execução:
 Abaixo estão anexadas imagens de um dos testes em execução, onde a configuração escolhida foi:
