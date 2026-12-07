@@ -91,7 +91,7 @@ class PrefeitoNivel3(PrefeitoPlanejadorBase):
         cidade: Cidade,
         params: Any,
         *,
-        turnos_aquecimento: int = 3,
+        turnos_aquecimento: int = 1,
         horizonte: int = 6,
         politica_horizonte: PoliticaHorizonte = "rapida",
         pesos: PesosPlanejamento | None = None,

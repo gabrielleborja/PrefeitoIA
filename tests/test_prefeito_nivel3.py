@@ -238,7 +238,7 @@ def test_nivel3_reativo_nos_3_primeiros_turnos_e_planejamento_no_turno_4():
     cidade = cidade_teste_real()
     params = params_reais(saldo_inicial=45000.0, arrecadacao_base=25000.0)
 
-    n3 = PrefeitoNivel3(cidade, params, horizonte=4)
+    n3 = PrefeitoNivel3(cidade, params, horizonte=4, turnos_aquecimento=3)
     reativo = PrefeitoReativo(cidade, params)
 
     res_n3 = _simular_episodio_nivel3(

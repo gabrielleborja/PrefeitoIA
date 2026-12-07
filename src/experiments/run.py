@@ -8,15 +8,20 @@ Uso (experimentos):
 Gera dois arquivos na pasta de saída:
     episodios.csv  uma linha por prefeito x seed (resumo do episódio)
     turnos.csv     o histórico completo, uma linha por turno de cada episódio
+
+O gasto_total soma gastos efetivos dos secretários, manutenção e construções.
+As verbas alocadas continuam nas colunas verba_alimentacao e verba_saude.
 """
 
 import argparse
+import math
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import pandas as pd
 
+from src.agents.prefeito_base import PrefeitoBase
 from src.agents.prefeito_guloso import PrefeitoGuloso
 from src.agents.prefeito_nivel3 import PrefeitoNivel3
 from src.agents.prefeito_oraculo import PrefeitoOraculo
@@ -33,6 +38,8 @@ from src.experiments.calibracao import (
     resumir_rodada_calibracao,
     salvar_params_yaml,
 )
+from src.experiments.cenarios import PrefeitoOraculoFixo, mudar_beta0
+from src.experiments.metricas import registrar_metricas_turno
 
 RAIZ = Path(__file__).resolve().parents[2]
 
@@ -45,15 +52,56 @@ PREFEITOS = {
 
 
 def rodar_episodio(
-    cidade: Cidade, params: Params, nome_prefeito: str, seed: int
+    cidade: Cidade,
+    params: Params,
+    nome_prefeito: str,
+    seed: int,
+    *,
+    mudanca_beta0: tuple[int, float] | None = None,
+    oraculo_fixo: bool = False,
+    fabrica_prefeito: Callable[[Cidade, Params], PrefeitoBase] | None = None,
 ) -> tuple[dict, list[dict]]:
     """Roda um episódio inteiro e devolve (resumo do episódio e histórico por turno)"""
-    prefeito = PREFEITOS[nome_prefeito](cidade, params)
+    if oraculo_fixo and nome_prefeito != "oraculo":
+        raise ValueError("oraculo_fixo só pode ser usado com o prefeito oraculo")
+    if oraculo_fixo and fabrica_prefeito is not None:
+        raise ValueError("oraculo_fixo e fabrica_prefeito não podem ser combinados")
+    if mudanca_beta0 is not None:
+        turno_mudanca, beta_novo = mudanca_beta0
+        if (
+            not 1 <= turno_mudanca < params.turnos_max
+            or not math.isfinite(beta_novo)
+            or beta_novo <= 0
+        ):
+            raise ValueError("mudanca_beta0 exige turno interno válido e β₀ positivo")
+    classe_prefeito = PrefeitoOraculoFixo if oraculo_fixo else PREFEITOS[nome_prefeito]
+    prefeito = (
+        fabrica_prefeito(cidade, params)
+        if fabrica_prefeito is not None
+        else classe_prefeito(cidade, params)
+    )
     ambiente = Ambiente(cidade, params, prefeito, seed=seed)
 
     inicio = time.perf_counter()
-    historico = ambiente.rodar()
+    turnos = []
+    while ambiente.fim is None:
+        if mudanca_beta0 is not None and ambiente.estado.turno == mudanca_beta0[0]:
+            mudar_beta0(ambiente.estado, mudanca_beta0[1])
+        saldo_antes = float(ambiente.estado.saldo)
+        resultado = ambiente.step()
+        registro = ambiente.historico[-1]
+        turnos.append({
+            "prefeito": nome_prefeito,
+            "seed": seed,
+            **registro,
+            "obra": _obra_texto(registro["obra"]),
+            **registrar_metricas_turno(
+                ambiente, resultado, saldo_antes, ambiente.estado.params
+            ),
+        })
     tempo_s = time.perf_counter() - inicio
+    historico = ambiente.historico
+    obras = [linha for linha in turnos if linha["obra"]]
 
     resumo = {
         "prefeito": nome_prefeito,
@@ -65,8 +113,17 @@ def rodar_episodio(
         "infectados_finais": historico[-1]["infectados_reais"],
         "fome_maxima": max(h["fome_media"] for h in historico),
         "saldo_final": historico[-1]["saldo"],
-        "gasto_total": sum(h["verba_alimentacao"] + h["verba_saude"] for h in historico),
-        "obras": sum(h["obra"] is not None for h in historico),
+        "gasto_total": sum(linha["gasto_total_turno"] for linha in turnos),
+        "gasto_alimentacao": sum(linha["gasto_alimentacao"] for linha in turnos),
+        "gasto_saude": sum(linha["gasto_saude"] for linha in turnos),
+        "custo_manutencao": sum(linha["manutencao"] for linha in turnos),
+        "custo_obras": sum(linha["custo_obra"] for linha in turnos),
+        "desigualdade_fome_maxima": max(linha["desigualdade_fome"] for linha in turnos),
+        "distancia_rotas": sum(linha["distancia_rotas"] for linha in turnos),
+        "nos_expandidos_rotas": sum(linha["nos_expandidos_rotas"] for linha in turnos),
+        "tempo_rotas_s": sum(linha["tempo_rotas_s"] for linha in turnos),
+        "obras": len(obras),
+        "ordem_obras": " | ".join(f"{linha['turno'] + 1}:{linha['obra']}" for linha in obras),
         "tempo_s": tempo_s,
         "beta0_est": None,
         "acoplamento_fome_est": None,
@@ -79,10 +136,6 @@ def rodar_episodio(
         resumo["acoplamento_fome_est"] = ultimo.acoplamento_fome_est
         resumo["contagio_vizinhos_est"] = ultimo.contagio_vizinhos_est
 
-    turnos = [
-        {"prefeito": nome_prefeito, "seed": seed, **h, "obra": _obra_texto(h["obra"])}
-        for h in historico
-    ]
     return resumo, turnos
 
 
