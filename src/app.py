@@ -3,6 +3,7 @@
 from html import escape
 from pathlib import Path
 from time import monotonic
+from typing import Callable
 
 import streamlit as st
 
@@ -22,11 +23,16 @@ from src.interface.graficos import (
     criar_grafico_saldo,
 )
 from src.interface.mapa import CORES_REGIOES, ORDEM_REGIOES, criar_mapa_cidade, formatar_inteiro
-from src.interface.simulacao import criar_ambiente
+from src.interface.simulacao import avancar_comparacao, criar_ambiente, criar_comparacao
 
 
 CAMINHO_CIDADE = Path(__file__).resolve().parents[1] / "data" / "cidade_real.json"
-INTERVALO_TURNO = 1.5
+INTERVALOS_TURNO = {
+    "Rápida (0,4 s)": 0.4,
+    "Normal (0,8 s)": 0.8,
+    "Lenta (1,5 s)": 1.5,
+}
+VELOCIDADE_PADRAO = "Rápida (0,4 s)"
 PREFEITOS = {
     "reativo": "Reativo",
     "guloso": "Guloso",
@@ -145,6 +151,132 @@ def _avancar_turno(ambiente: Ambiente) -> None:
     st.session_state["fome_regional"][ambiente.estado.turno] = _fome_por_regiao(
         ambiente.cidade, ambiente.estado
     )
+
+
+def _reagendar_turno() -> None:
+    if st.session_state.get("execucao_automatica"):
+        velocidade = st.session_state["velocidade_turnos"]
+        st.session_state["proximo_turno_em"] = monotonic() + INTERVALOS_TURNO[velocidade]
+
+
+def _controles_reproducao(
+    avancar: Callable[[], None], terminou: Callable[[], bool], intervalo_turno: float
+) -> None:
+    em_execucao = st.session_state.get("execucao_automatica", False)
+    manual, automatico, _ = st.columns([1, 1, 3], gap="small")
+    with manual:
+        if st.button(
+            "Avançar turno", type="primary", disabled=terminou() or em_execucao
+        ):
+            avancar()
+            st.rerun(scope="fragment")
+    with automatico:
+        if st.button(
+            "Pausar" if em_execucao else "Reproduzir turnos",
+            disabled=terminou(),
+            help="Avança o primeiro turno imediatamente e segue na velocidade escolhida.",
+        ):
+            st.session_state["execucao_automatica"] = not em_execucao
+            if not em_execucao:
+                st.session_state["proximo_turno_em"] = monotonic()
+            st.rerun()
+
+    if em_execucao and monotonic() >= st.session_state.get("proximo_turno_em", 0):
+        avancar()
+        st.session_state["proximo_turno_em"] = monotonic() + intervalo_turno
+        if terminou():
+            st.session_state["execucao_automatica"] = False
+            st.rerun()
+
+
+def _mostrar_agente_comparacao(
+    nome: str, ambiente: Ambiente, camada: str, mostrar_rotas: bool
+) -> None:
+    estado = ambiente.estado
+    with st.container(border=True):
+        st.markdown(f"### {PREFEITOS[nome]}")
+        if ambiente.fim == "vitoria":
+            st.success(f"Vitória no turno {estado.turno}")
+        elif ambiente.fim is not None:
+            st.error(f"Derrota por {ambiente.fim} no turno {estado.turno}")
+        else:
+            st.caption("Em andamento")
+
+        turno, infectados = st.columns(2)
+        turno.metric("Turno", f"{estado.turno} / {estado.params.turnos_max}")
+        infectados.metric("Infectados", formatar_inteiro(estado.I.sum()))
+        fome, saldo = st.columns(2)
+        fome.metric("Fome", f"{fome_media(estado, ambiente.cidade):.1%}".replace(".", ","))
+        saldo.metric("Saldo", f"R$ {formatar_inteiro(estado.saldo)}")
+
+        rotas_alim = []
+        rotas_saude = []
+        if mostrar_rotas and ambiente.historico:
+            rotas_alim = ambiente.sec_alim.ultimo_resultado.rotas
+            rotas_saude = ambiente.sec_saude.ultimo_resultado.rotas
+        figura = criar_mapa_cidade(
+            ambiente.cidade, estado, camada,
+            rotas_alimentacao=rotas_alim, rotas_saude=rotas_saude,
+        )
+        figura.update_layout(height=330, margin={"l": 4, "r": 4, "t": 4, "b": 34})
+        st.plotly_chart(
+            figura, key=f"mapa_comparacao_{nome}", width="stretch",
+            config={"displayModeBar": False},
+            alt=f"Mapa do prefeito {PREFEITOS[nome]} no turno {estado.turno}.",
+        )
+
+        if ambiente.historico:
+            registro = ambiente.historico[-1]
+            st.caption(
+                f"Último turno: alimentação R$ {formatar_inteiro(registro['verba_alimentacao'])}"
+                f" · saúde R$ {formatar_inteiro(registro['verba_saude'])}"
+            )
+            ultima_obra = next(
+                (linha for linha in reversed(ambiente.historico) if linha["obra"]), None
+            )
+            if ultima_obra is not None:
+                tipo, regiao = ultima_obra["obra"]
+                instalacao = "depósito" if tipo == "deposito" else "posto de saúde"
+                st.caption(
+                    f"Última obra: {instalacao} na região {regiao.capitalize()} "
+                    f"(turno {ultima_obra['turno'] + 1})"
+                )
+
+
+def _mostrar_comparacao(
+    ambientes: dict[str, Ambiente], escolha: dict, intervalo_turno: float
+) -> None:
+    with st.container(border=True):
+        st.subheader("Comparação dos quatro prefeitos")
+        st.caption(
+            f"Mesma seed {escolha['seed']} e mesmas configurações. "
+            "Cada agente joga em uma cópia independente da mesma cidade; "
+            "episódios encerrados ficam congelados."
+        )
+        _controles_reproducao(
+            lambda: avancar_comparacao(ambientes),
+            lambda: all(ambiente.fim is not None for ambiente in ambientes.values()),
+            intervalo_turno,
+        )
+        st.divider()
+        camada = st.segmented_control(
+            "Camada dos mapas",
+            options=["regioes", "fome", "doenca"],
+            default="regioes", required=True,
+            format_func={
+                "regioes": "Regiões", "fome": "Fome", "doenca": "Doença"
+            }.__getitem__,
+        )
+        mostrar_rotas = st.toggle("Mostrar rotas do último turno", value=False)
+        if mostrar_rotas:
+            st.caption("Amarelo tracejado: alimentação · azul: saúde.")
+        for nomes in (("reativo", "guloso"), ("oraculo", "nivel3")):
+            colunas = st.columns(2, gap="medium")
+            for coluna, nome in zip(colunas, nomes):
+                with coluna:
+                    _mostrar_agente_comparacao(
+                        nome, ambientes[nome], camada, mostrar_rotas
+                    )
 
 
 def _mostrar_turno(ambiente: Ambiente) -> None:
@@ -366,6 +498,7 @@ st.html(ESTILOS)
 cidade_padrao = carregar_cidade(CAMINHO_CIDADE)
 params = carregar_params()
 ambiente = st.session_state.get("ambiente")
+comparacao = st.session_state.get("ambientes_comparacao")
 cidade = ambiente.cidade if ambiente is not None else cidade_padrao
 
 st.title("Prefeito IA")
@@ -374,15 +507,23 @@ st.html(
     "guiar os próximos turnos e acompanhe o que acontece em cada bairro.</p>"
 )
 
-with st.expander("Configurar cenário", expanded=ambiente is None):
+with st.expander("Configurar cenário", expanded=ambiente is None and comparacao is None):
+    modo = st.segmented_control(
+        "Visualização", options=["individual", "comparacao"],
+        default="individual", required=True,
+        format_func={
+            "individual": "Um prefeito", "comparacao": "Comparar os quatro"
+        }.__getitem__,
+    )
     with st.form("configurar_cenario", border=False):
         esquerda, direita = st.columns(2, gap="large")
         with esquerda:
-            prefeito = st.selectbox(
-                "Prefeito",
-                options=list(PREFEITOS),
-                format_func=PREFEITOS.__getitem__,
-            )
+            if modo == "individual":
+                prefeito = st.selectbox(
+                    "Prefeito",
+                    options=list(PREFEITOS),
+                    format_func=PREFEITOS.__getitem__,
+                )
             seed = st.number_input("Seed", min_value=0, value=0, step=1)
         with direita:
             algoritmo = st.selectbox(
@@ -396,34 +537,67 @@ with st.expander("Configurar cenário", expanded=ambiente is None):
                 format_func=PRIORIDADES.__getitem__,
             )
         preparar = st.form_submit_button(
-            "Reiniciar cenário" if ambiente is not None else "Preparar cenário",
-            type="secondary" if ambiente is not None else "primary",
+            "Reiniciar cenário" if ambiente is not None or comparacao is not None
+            else "Preparar cenário",
+            type="secondary" if ambiente is not None or comparacao is not None
+            else "primary",
         )
 
 if preparar:
     escolha = {
-        "prefeito": prefeito,
+        "modo": modo,
         "seed": int(seed),
         "algoritmo": algoritmo,
         "prioridade": prioridade,
     }
-    novo_ambiente = criar_ambiente(cidade_padrao, params, **escolha)
-    st.session_state["ambiente"] = novo_ambiente
+    if modo == "comparacao":
+        st.session_state["ambientes_comparacao"] = criar_comparacao(
+            cidade_padrao, params, seed=int(seed),
+            algoritmo=algoritmo, prioridade=prioridade,
+        )
+        st.session_state["ambiente"] = None
+        st.session_state["fome_regional"] = {}
+    else:
+        escolha["prefeito"] = prefeito
+        novo_ambiente = criar_ambiente(
+            cidade_padrao, params, prefeito=prefeito, seed=int(seed),
+            algoritmo=algoritmo, prioridade=prioridade,
+        )
+        st.session_state["ambiente"] = novo_ambiente
+        st.session_state["ambientes_comparacao"] = None
+        st.session_state["fome_regional"] = {
+            0: _fome_por_regiao(novo_ambiente.cidade, novo_ambiente.estado)
+        }
     st.session_state["configuracao_cenario"] = escolha
     st.session_state["execucao_automatica"] = False
-    st.session_state["fome_regional"] = {
-        0: _fome_por_regiao(novo_ambiente.cidade, novo_ambiente.estado)
-    }
     st.rerun()
 
 escolha = st.session_state.get("configuracao_cenario")
 
+if ambiente is not None or comparacao is not None:
+    controle_velocidade, _ = st.columns([1, 4])
+    with controle_velocidade:
+        st.selectbox(
+            "Velocidade automática",
+            options=list(INTERVALOS_TURNO),
+            key="velocidade_turnos",
+            on_change=_reagendar_turno,
+        )
+
+intervalo_turno = INTERVALOS_TURNO[
+    st.session_state.get("velocidade_turnos", VELOCIDADE_PADRAO)
+]
+
 
 @st.fragment(
-    run_every=INTERVALO_TURNO if st.session_state.get("execucao_automatica") else None,
+    run_every=intervalo_turno if st.session_state.get("execucao_automatica") else None,
     key="panorama_cidade",
 )
 def _mostrar_panorama() -> None:
+    if comparacao is not None:
+        _mostrar_comparacao(comparacao, escolha, intervalo_turno)
+        return
+
     with st.container(border=True):
         st.subheader("Panorama da cidade")
         if ambiente is not None:
@@ -432,33 +606,11 @@ def _mostrar_panorama() -> None:
                 f"busca {ALGORITMOS[escolha['algoritmo']]} · "
                 f"Saúde: {PRIORIDADES[escolha['prioridade']].lower()}"
             )
-            em_execucao = st.session_state.get("execucao_automatica", False)
-            manual, automatico, _ = st.columns([1, 1, 3], gap="small")
-            with manual:
-                if st.button(
-                    "Avançar turno",
-                    type="primary",
-                    disabled=ambiente.fim is not None or em_execucao,
-                ):
-                    _avancar_turno(ambiente)
-                    st.rerun(scope="fragment")
-            with automatico:
-                if st.button(
-                    "Pausar" if em_execucao else "Reproduzir turnos",
-                    disabled=ambiente.fim is not None,
-                    help="Avança um turno a cada 1,5 segundo.",
-                ):
-                    st.session_state["execucao_automatica"] = not em_execucao
-                    if not em_execucao:
-                        st.session_state["proximo_turno_em"] = monotonic() + INTERVALO_TURNO
-                    st.rerun()
-
-            if em_execucao and monotonic() >= st.session_state.get("proximo_turno_em", 0):
-                _avancar_turno(ambiente)
-                st.session_state["proximo_turno_em"] = monotonic() + INTERVALO_TURNO
-                if ambiente.fim is not None:
-                    st.session_state["execucao_automatica"] = False
-                    st.rerun()
+            _controles_reproducao(
+                lambda: _avancar_turno(ambiente),
+                lambda: ambiente.fim is not None,
+                intervalo_turno,
+            )
 
             estado = ambiente.estado
             turno, saldo, fome, infectados = st.columns(4)

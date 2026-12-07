@@ -17,6 +17,31 @@ CLASSES_PREFEITO = {
 }
 
 
+def criar_comparacao(
+    cidade: Cidade,
+    params: Params,
+    *,
+    seed: int,
+    algoritmo: str,
+    prioridade: str,
+) -> dict[str, Ambiente]:
+    """Inicia os quatro prefeitos em estados independentes da mesma seed."""
+    return {
+        nome: criar_ambiente(
+            cidade, params,
+            prefeito=nome, seed=seed, algoritmo=algoritmo, prioridade=prioridade,
+        )
+        for nome in CLASSES_PREFEITO
+    }
+
+
+def avancar_comparacao(ambientes: dict[str, Ambiente]) -> None:
+    """Avança um turno de cada episódio ainda em andamento."""
+    for ambiente in ambientes.values():
+        if ambiente.fim is None:
+            ambiente.step()
+
+
 def criar_ambiente(
     cidade: Cidade,
     params: Params,
