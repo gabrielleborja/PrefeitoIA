@@ -79,8 +79,33 @@ python -m src.experiments.run --prefeitos reativo guloso --cidade data/cidade_te
  
 Os resultados ficam na pasta `resultados/`:
  
-* `episodios.csv`: uma linha por prefeito e seed, com o motivo do fim, se venceu, infectados acumulados, fome máxima, saldo final, gastos, obras e, para o nível 3, os parâmetros estimados.
-* `turnos.csv`: o histórico completo, uma linha por turno de cada episódio.
+* `episodios.csv`: uma linha por prefeito e seed, com o motivo do fim, se venceu, infectados acumulados, fome máxima, saldo final, gastos efetivos, obras e, para o nível 3, os parâmetros estimados.
+* `turnos.csv`: uma linha por turno, com fome por região, gastos efetivos, manutenção, custo das obras, rotas e erros de estimação do nível 3.
+
+`gasto_total` inclui alimentação, saúde, manutenção e construções. `verba_alimentacao` e `verba_saude` registram os valores alocados pelo prefeito, que podem ser maiores que os gastos efetivos.
+
+**Análises da T30:** compara os quatro prefeitos nas mesmas seeds, calcula regret
+contra o oráculo, varia o acoplamento da fome ao contágio, altera β₀ no meio do
+episódio e compara BFS, UCS e A* nos pares de bairros com caminhos diferentes.
+
+```bash
+python -m src.experiments.analise --seeds 30 --saida resultados/t30
+```
+
+O script salva as tabelas de episódios, turnos, regret, fome regional, obras,
+erros do nível 3, varredura de `c`, mudança de β₀ e buscas na pasta escolhida,
+além de quatro gráficos HTML e um `manifesto.json` com parâmetros e hashes das entradas.
+O regret é a soma assinada de infectados do agente menos infectados do oráculo
+apenas nos turnos observados por ambos; resultados negativos são possíveis.
+No experimento de β₀ há dois oráculos: o padrão recebe o parâmetro real
+atualizado e a variante `oraculo_fixo` continua planejando com o valor inicial.
+Uma "região crítica" é uma região acima do limite de fome enquanto a média da
+cidade permanece dentro dele. É um indicador de disparidade, não de intenção.
+Os resultados e limites de interpretação da rodada com 30 seeds estão em
+[`docs/analise_t30.md`](docs/analise_t30.md).
+O Nível 3 usa um turno de aquecimento antes de planejar. Para comparar com a
+configuração anterior de três turnos nas mesmas seeds, execute
+`python -m src.experiments.ajuste_nivel3 --seeds 60`.
  
 Para ver quantas vezes cada prefeito terminou de cada jeito:
  
