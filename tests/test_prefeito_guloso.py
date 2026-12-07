@@ -71,7 +71,7 @@ def _criar_contexto_guloso(
 def test_guloso_escolhe_obra_de_menor_payback_e_aloca_restante():
     params = params_reais()
     cidade = cidade_teste_real()
-    prefeito = PrefeitoGuloso(cidade, params)
+    prefeito = PrefeitoGuloso(cidade, params, folga_minima_saude=0.0)
     ctx = _criar_contexto_guloso(saldo=50000.0, turno=10, turnos_max=52)
 
     decisao = prefeito.decidir(ctx)
@@ -116,7 +116,7 @@ def test_guloso_recusa_obra_quando_horizonte_e_curto_ou_excede_payback_max():
     cidade = cidade_teste_real()
 
     # Turno 49 de 52: restam 3 turnos, menor payback é ~4.49 -> não compensa construir
-    prefeito = PrefeitoGuloso(cidade, params)
+    prefeito = PrefeitoGuloso(cidade, params, folga_minima_saude=0.0)
     decisao_fim = prefeito.decidir(
         _criar_contexto_guloso(saldo=50000.0, turno=49, turnos_max=52)
     )
@@ -125,7 +125,7 @@ def test_guloso_recusa_obra_quando_horizonte_e_curto_ou_excede_payback_max():
     assert decisao_fim.diagnostico["caixa_preservado"] == pytest.approx(20900.0)
 
     # Payback max restritivo também barra obras longas
-    prefeito_conservador = PrefeitoGuloso(cidade, params, payback_max=4.0)
+    prefeito_conservador = PrefeitoGuloso(cidade, params, payback_max=4.0, folga_minima_saude=0.0)
     decisao_lim = prefeito_conservador.decidir(
         _criar_contexto_guloso(saldo=50000.0, turno=10, turnos_max=52)
     )
@@ -158,7 +158,7 @@ def test_guloso_recusa_obra_sem_saldo_livre_e_respeita_folga_minima_saude():
 def test_guloso_nao_constroi_quando_economia_nao_paga_manutencao_ou_ja_existe():
     params = params_reais()
     cidade = cidade_teste_real()
-    prefeito = PrefeitoGuloso(cidade, params)
+    prefeito = PrefeitoGuloso(cidade, params, folga_minima_saude=0.0)
 
     # Sem casos notificados (dist_rota == 0) e ciclos já iguais -> economia líquida negativa
     ctx_parado = _criar_contexto_guloso(

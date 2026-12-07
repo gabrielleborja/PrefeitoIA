@@ -46,8 +46,8 @@ class PrefeitoGuloso(PrefeitoBase):
         params: Any,
         *,
         payback_max: float | None = None,
-        folga_minima_saude: float = 0.0,
-    ) -> None:
+        folga_minima_saude: float = float("inf"),
+        ) -> None:
         if params is None:
             raise ValueError("PrefeitoGuloso requer `params`.")
         if payback_max is not None and payback_max <= 0.0:
