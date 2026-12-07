@@ -153,4 +153,3 @@ def regioes_com_deposito(estado: CityState, cidade: Cidade) -> frozenset[str]:
 
 def regioes_com_posto(estado: CityState, cidade: Cidade) -> frozenset[str]:
     return regioes_com_instalacao(estado, cidade, "posto")
-
